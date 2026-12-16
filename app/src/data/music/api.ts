@@ -3,13 +3,13 @@ import type { Candidate } from '@/playback/queue/builder';
 import { getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
 import { best, queries, type MatchTarget } from '@/data/match/trackMatcher';
+import { homeChunkFromContinuation, homeChunkFromSectionList, type HomeChunk } from './home';
 import { LIBRARY_SECTIONS, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './library';
 import {
   mapAlbum,
   mapArtist,
   mapBrowse,
   mapCategories,
-  mapHome,
   mapPlaylist,
   mapPlaylistTracks,
   mapSearch,
@@ -54,16 +54,45 @@ async function orEnd<T>(nextPage: () => Promise<Paged<T>>, empty: T): Promise<Pa
   }
 }
 
-function homePage(feed: YTMusic.HomeFeed): Paged<Shelf[]> {
+/**
+ * The Home feed, read from the raw browse response instead of youtubei.js's
+ * getHomeFeed(). That parser rejects the whole page as soon as YouTube adds a
+ * shelf kind it doesn't know ("Expected node of any type MusicCarouselShelf,
+ * MusicTasteBuilderShelf, got MusicGridCarouselShelfView" — signed-in feeds
+ * began sending musicGridCarouselShelfViewModel in December 2026). Here only
+ * carousel shelves are kept and any other node is skipped, so Home still loads.
+ */
+async function homeChunk(continuation?: string): Promise<HomeChunk> {
+  const yt = await getMusicClient();
+  const { YTNodes } = await import('youtubei.js/web');
+  const response = await yt.actions.execute('/browse', {
+    ...(continuation ? { continuation } : { browseId: 'FEmusic_home' }),
+    client: 'YTMUSIC',
+    parse: true,
+  });
+  if (continuation) {
+    return homeChunkFromContinuation(
+      response.continuation_contents as unknown as
+        | { contents?: readonly unknown[] | null; continuation?: string | null }
+        | undefined,
+    );
+  }
+  const list = response.contents_memo?.getType(YTNodes.SectionList)?.[0];
+  return homeChunkFromSectionList(
+    list as unknown as { contents?: readonly unknown[] | null; continuation?: string | null } | undefined,
+  );
+}
+
+function homePage(chunk: HomeChunk): Paged<Shelf[]> {
+  const { next } = chunk;
   return {
-    data: mapHome(feed),
-    next: feed.has_continuation ? () => orEnd(async () => homePage(await feed.getContinuation()), []) : null,
+    data: mapShelves(chunk.sections),
+    next: next ? () => orEnd(async () => homePage(await homeChunk(next)), []) : null,
   };
 }
 
 export async function fetchHome(): Promise<Paged<Shelf[]>> {
-  const yt = await getMusicClient();
-  return homePage(await yt.music.getHomeFeed());
+  return homePage(await homeChunk());
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */

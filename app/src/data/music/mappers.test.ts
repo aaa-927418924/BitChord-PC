@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { YTMusic } from 'youtubei.js';
+import { Parser, YTMusic, YTNodes } from 'youtubei.js';
+import { homeChunkFromContinuation, homeChunkFromSectionList } from './home';
 import { firstBrowseArtwork, mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
 import type { BrowsePage } from './types';
 
@@ -29,6 +30,60 @@ describe('home', () => {
     }
     // This capture (signed out) holds playlist and album carousels only.
     expect(shelves.every((s) => s.layout === 'square' || s.layout === 'video')).toBe(true);
+  });
+});
+
+describe('home with shelf kinds youtubei.js does not know', () => {
+  it('skips an unknown grid-carousel shelf and keeps the rest of Home', () => {
+    const raw = fixture('browse-home') as {
+      contents: {
+        singleColumnBrowseResultsRenderer: {
+          tabs: { tabRenderer: { content: { sectionListRenderer: { contents: unknown[]; continuations?: unknown[] } } } }[];
+        };
+      };
+    };
+    const list = raw.contents.singleColumnBrowseResultsRenderer.tabs[0]!.tabRenderer.content.sectionListRenderer;
+    const before = mapShelves(new YTMusic.HomeFeed(response('browse-home'), actions).sections).length;
+    // Signed-in feeds began sending this view-model shelf in December 2026; its exact
+    // inner shape does not matter to us because it is skipped if youtubei.js cannot read it.
+    list.contents.splice(1, 0, {
+      musicGridCarouselShelfViewModel: {
+        header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+        contents: [{ lockupViewModel: { contentId: 'MPLAUC_test', contentType: 'MUSIC_PLAYLIST' } }],
+      },
+    });
+    list.continuations = [{ nextContinuationData: { continuation: 'next-token' } }];
+
+    expect(() => new YTMusic.HomeFeed({ success: true, status_code: 200, data: raw } as never, actions)).toThrow(
+      /Expected node of any type/,
+    );
+
+    const parsed = Parser.parseResponse(raw);
+    const sectionList = parsed.contents_memo?.getType(YTNodes.SectionList)?.[0];
+    expect(sectionList).toBeTruthy();
+    const chunk = homeChunkFromSectionList(
+      sectionList as unknown as { contents?: readonly unknown[] | null; continuation?: string | null },
+    );
+    const shelves = mapShelves(chunk.sections);
+    expect(shelves.length).toBe(before);
+    for (const shelf of shelves) {
+      expect(shelf.title).not.toBe('');
+      expect(shelf.items.length).toBeGreaterThan(0);
+    }
+    expect(chunk.next).toBe('next-token');
+  });
+
+  it('skips unknown shelves on continuation pages too', () => {
+    const chunk = homeChunkFromContinuation({
+      contents: [
+        { type: 'MusicCarouselShelf', header: {}, contents: [] },
+        { type: 'MusicGridCarouselShelfView', contents: [] },
+      ],
+      continuation: 'next-token',
+    });
+    expect(chunk.sections).toHaveLength(1);
+    expect(chunk.next).toBe('next-token');
+    expect(() => homeChunkFromContinuation(undefined)).toThrow(/Continuation did not have any content/);
   });
 });
 
