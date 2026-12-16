@@ -89,7 +89,6 @@ import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
 import { openSongInfo } from '@/shell/SongInfoDialog';
 import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
-import { removeTrackFromReplay } from '@/state/listeningStats';
 import { copyText, toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 
@@ -733,10 +732,7 @@ function TrackMenuItems({
           onSelect={() => {
             onClose();
             removeFromHistory.mutate({ token: historyToken, trackId: track.videoId }, {
-              onSuccess: () => {
-                removeTrackFromReplay(track.videoId);
-                toast('Removed from history');
-              },
+              onSuccess: () => toast('Removed from history'),
               onError: () => toast('Couldn’t remove it from history'),
             });
           }}

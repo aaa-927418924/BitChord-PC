@@ -17,6 +17,8 @@ let lastTickAt = 0;
 let lastSaveAt = 0;
 let dirty = false;
 let session: { id: string; playedSec: number; counted: boolean; thresholdSec: number } | null = null;
+/** A track removed from Replay while it is still playing is not recorded again until playback moves on. */
+let ignoredTrackId: string | null = null;
 
 /** Bumped whenever Replay inputs change (local writes or a peer's sync), so an open Replay page refreshes. */
 export const useListeningRevision = create<{ revision: number }>()(() => ({ revision: 0 }));
@@ -69,7 +71,15 @@ function tick(): void {
   const id = nowPlaying?.videoId ?? null;
   if (!id) {
     session = null;
+    ignoredTrackId = null;
     return;
+  }
+  if (ignoredTrackId) {
+    if (id === ignoredTrackId) {
+      session = null;
+      return;
+    }
+    ignoredTrackId = null;
   }
   if (!session || session.id !== id) {
     const duration = nowPlaying?.durationSec ?? 0;
@@ -116,7 +126,12 @@ export function commitListeningData(): void {
 export function removeTrackFromReplay(trackId: string): void {
   if (!trackId) return;
   const store = loadListeningData();
-  if (!removeTrackFromListening(store, trackId)) return;
+  const changed = removeTrackFromListening(store, trackId);
+  if (session?.id === trackId) {
+    session = null;
+    ignoredTrackId = trackId;
+  }
+  if (!changed) return;
   dirty = true;
   saveListeningData(true);
 }
@@ -148,6 +163,7 @@ export function resetListeningStatsForTests(): void {
   lastSaveAt = 0;
   dirty = false;
   session = null;
+  ignoredTrackId = null;
   useListeningRevision.setState({ revision: 0 });
   useLocalListeningRevision.setState({ revision: 0 });
 }

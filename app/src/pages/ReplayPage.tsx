@@ -1,4 +1,4 @@
-import { BarChart3, ChevronLeft, ChevronRight, Copy, Play, X } from 'lucide-react';
+import { BarChart3, ChevronLeft, ChevronRight, Copy, Play, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
@@ -19,9 +19,9 @@ import {
   type ReplaySummary,
 } from '@/lib/replay';
 import { combinedListeningData } from '@/state/replaySync';
-import { useListeningRevision } from '@/state/listeningStats';
+import { removeTrackFromReplay, useListeningRevision } from '@/state/listeningStats';
 import { usePlayer } from '@/state/player';
-import { copyText } from '@/state/toast';
+import { copyText, toast } from '@/state/toast';
 
 type StoryPage = 'intro' | 'minutes' | 'artists' | 'songs' | 'albums' | 'habits' | 'summary';
 
@@ -152,6 +152,7 @@ function RankedRow({
   plays,
   circular = false,
   onClick,
+  onRemove,
 }: {
   rank: number;
   title: string;
@@ -161,6 +162,8 @@ function RankedRow({
   plays?: number;
   circular?: boolean;
   onClick?: () => void;
+  /** When set, a remove button appears on hover/focus (used by Top songs). */
+  onRemove?: () => void;
 }) {
   const inner = (
     <>
@@ -179,13 +182,30 @@ function RankedRow({
       <span className="flex-none font-mono text-[11px] tabular-nums text-white/55">{formatListening(ms)}</span>
     </>
   );
-  const rowClass =
-    'flex w-full items-center gap-3 rounded-[12px] px-2 py-1.5 text-left transition-colors duration-150 hover:bg-white/[0.07] focus-visible:bg-white/[0.07]';
-  if (!onClick) return <div className={rowClass}>{inner}</div>;
   return (
-    <button type="button" className={rowClass} onClick={onClick}>
-      {inner}
-    </button>
+    <div className="group flex w-full items-center gap-1 rounded-[12px] px-2 py-1.5 transition-colors duration-150 hover:bg-white/[0.07] focus-within:bg-white/[0.07]">
+      {onClick ? (
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={onClick}>
+          {inner}
+        </button>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center gap-3">{inner}</div>
+      )}
+      {onRemove && (
+        <button
+          type="button"
+          aria-label={`Remove ${title} from Replay`}
+          title="Remove from Replay"
+          className="grid size-7 flex-none place-items-center rounded-full text-white/50 opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover:opacity-100"
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemove();
+          }}
+        >
+          <Trash2 size={14} />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -594,6 +614,10 @@ export default function ReplayPage() {
                       ms={song.ms}
                       plays={song.plays}
                       onClick={() => playSong(index)}
+                      onRemove={() => {
+                        removeTrackFromReplay(song.id);
+                        toast(`Removed “${song.title}” from Replay`);
+                      }}
                     />
                   ))}
                 </div>
