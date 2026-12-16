@@ -55,7 +55,7 @@ export function PlayerBar() {
   const { switching } = useVersionSwitching();
   const loading = statusLoading || switching;
   const hasNext = usePlayer(
-    (s) => (s.queue.length > 0 && (s.index + 1 < s.queue.length || s.repeat !== 'off')) || (s.autoplay && s.index >= 0),
+    (s) => s.queue.length > 0 && (s.index + 1 < s.queue.length || s.repeat !== 'off'),
   );
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);

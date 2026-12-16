@@ -394,7 +394,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       playbackApi.updateThumbar?.({
         hasTrack: s.nowPlaying !== null,
         playing: s.status === 'playing' || s.status === 'buffering',
-        hasNext: (s.queue.length > 0 && (s.index + 1 < s.queue.length || s.repeat !== 'off')) || (s.autoplay && s.index >= 0),
+        hasNext: s.queue.length > 0 && (s.index + 1 < s.queue.length || s.repeat !== 'off'),
         shuffle: s.shuffle,
         repeat: s.repeat,
       });
@@ -408,8 +408,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
         s.index !== prev.index ||
         s.queue.length !== prev.queue.length ||
         s.repeat !== prev.repeat ||
-        s.shuffle !== prev.shuffle ||
-        s.autoplay !== prev.autoplay
+        s.shuffle !== prev.shuffle
       ) {
         pushThumbar();
       }
@@ -460,7 +459,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       playbackApi.updateTray?.({
         hasTrack: s.nowPlaying !== null,
         playing: s.status === 'playing' || s.status === 'buffering',
-        hasNext: (s.queue.length > 0 && (s.index + 1 < s.queue.length || s.repeat !== 'off')) || (s.autoplay && s.index >= 0),
+        hasNext: s.queue.length > 0 && (s.index + 1 < s.queue.length || s.repeat !== 'off'),
         shuffle: s.shuffle,
         repeat: s.repeat,
         muted: s.muted,
@@ -486,7 +485,6 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
         s.queue.length !== prev.queue.length ||
         s.repeat !== prev.repeat ||
         s.shuffle !== prev.shuffle ||
-        s.autoplay !== prev.autoplay ||
         s.muted !== prev.muted ||
         s.radioActive !== prev.radioActive
       ) {

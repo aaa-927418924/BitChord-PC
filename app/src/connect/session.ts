@@ -296,9 +296,6 @@ function onControl(message: Control) {
     case 'repeat':
       if (message.repeat) usePlayer.setState({ repeat: normalizeRepeat(message.repeat) });
       break;
-    case 'autoplay':
-      if (message.autoplay !== undefined && message.autoplay !== player.autoplay) player.setAutoplay(message.autoplay);
-      break;
     case 'shuffle':
       // The flag alone: the phone's new order arrives as its Queue.
       if (message.shuffle !== undefined) usePlayer.setState({ shuffle: message.shuffle });
@@ -574,10 +571,6 @@ export function startConnect(): () => void {
   const unsubscribe = usePlayer.subscribe((s, before) => {
     // A track change (an automix or crossfade handing over included) goes out at once, playhead and all.
     if (s.nowPlaying?.videoId !== before.nowPlaying?.videoId || s.status !== before.status || s.queue !== before.queue) publish(false);
-    // AutoPlay is one setting across both devices; the phone ignores an echo of its own value.
-    if (s.autoplay !== before.autoplay) {
-      for (const peer of connected()) void send(peer.id, { t: 'control', action: 'autoplay', autoplay: s.autoplay });
-    }
   });
   // Local listening changes (samples saved or a history removal) go out as a
   // fresh snapshot, coalesced so a burst produces one frame.

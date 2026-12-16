@@ -82,8 +82,6 @@ export const CROSSFADE_CHOICES = [0, 3, 6, 9, 12] as const;
 interface Settings {
   shuffle: boolean;
   repeat: RepeatMode;
-  /** Keep playing similar music (YouTube Music radio) when the queue runs out. */
-  autoplay: boolean;
   volume: number;
   muted: boolean;
   crossfadeSec: number;
@@ -125,7 +123,7 @@ interface PlayerState extends Settings {
 
   /** Plays [tracks] as the context (an album, a playlist), from [startIndex]. */
   playTracks: (tracks: Track[], startIndex: number, source: QueueSource) => void;
-  /** Plays one song on its own (search, home); AutoPlay carries on after it. */
+  /** Plays one song on its own (search, home). */
   playTrack: (track: Track, source: QueueSource) => void;
   /**
    * "Start radio": the song's station (YouTube Music's RDAMVM mix). A song
@@ -143,7 +141,7 @@ interface PlayerState extends Settings {
   removeAt: (index: number) => void;
   /** Moves an upcoming row; both indices are into [queue] and after the playing one. */
   move: (from: number, to: number) => void;
-  /** "Clear": the upcoming hand-queued tracks. The album or playlist and AutoPlay stay. */
+  /** "Clear": the upcoming hand-queued tracks. The album or playlist stay. */
   clearUpNext: () => void;
   next: () => void;
   previous: () => void;
@@ -152,7 +150,6 @@ interface PlayerState extends Settings {
   toggleShuffle: () => void;
   setRepeat: (repeat: RepeatMode) => void;
   cycleRepeat: () => void;
-  setAutoplay: (on: boolean) => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setCrossfade: (seconds: number) => void;
@@ -170,7 +167,6 @@ const SETTINGS_KEY = 'bitchord:player';
 const DEFAULT_SETTINGS: Settings = {
   shuffle: false,
   repeat: 'all',
-  autoplay: true,
   volume: 1,
   muted: false,
   crossfadeSec: 0,
@@ -184,7 +180,9 @@ const DEFAULT_SETTINGS: Settings = {
 
 function loadSettings(): Settings {
   try {
-    const stored = { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
+    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings> & { autoplay?: unknown };
+    delete parsed.autoplay;
+    const stored = { ...DEFAULT_SETTINGS, ...parsed };
     return { ...stored, repeat: normalizeRepeat(stored.repeat) };
   } catch {
     return DEFAULT_SETTINGS;
@@ -192,11 +190,11 @@ function loadSettings(): Settings {
 }
 
 function saveSettings(state: Settings) {
-  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong, loudnessNormalization } =
+  const { shuffle, repeat, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong, loudnessNormalization } =
     state;
   localStorage.setItem(
     SETTINGS_KEY,
-    JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong, loudnessNormalization }),
+    JSON.stringify({ shuffle, repeat, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong, loudnessNormalization }),
   );
 }
 
@@ -824,7 +822,7 @@ export interface PartyHooks {
   shouldDeferPlay(): boolean;
   /** A listener in a host-locked party: play/pause is theirs alone. True when handled. */
   onLockedTransport(playing: boolean): boolean;
-  /** In a party, AutoPlay is the party's: one elected member tops up the shared queue. */
+  /** True while this player is following a Listen Together party. */
   inParty(): boolean;
 }
 
@@ -964,7 +962,6 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
         seedIsVideo && !musicOnlyActive(),
       );
       set({ queue: [...now.queue, ...extra.map((t) => asEntry(t, 'context', source))] });
-      exhaustedSeeds.delete(track.videoId);
       trackLog.i(`radio: ${extra.length} tracks from ${track.title}`, track.videoId);
     } catch (error) {
       trackLog.w(`couldn't load the radio: ${String(error)}`, track.videoId);
@@ -1047,7 +1044,6 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const { queue, index } = get();
     if (at === index || at < 0 || at >= queue.length) return;
     set({ queue: queue.filter((_, i) => i !== at), index: at < index ? index - 1 : index });
-    void refillAutoplay();
     intent();
   },
 
@@ -1217,17 +1213,6 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     if (r) return r.cycleRepeat();
     const repeat: RepeatMode = normalizeRepeat(get().repeat) === 'one' ? 'all' : 'one';
     get().setRepeat(repeat);
-  },
-
-  setAutoplay(autoplay) {
-    set({ autoplay });
-    saveSettings(get());
-    if (autoplay) void refillAutoplay(true);
-    else {
-      // Turning it off takes the radio out of what's to come.
-      const { queue, index } = get();
-      set({ queue: queue.filter((e, i) => i <= index || e.tier !== 'autoplay') });
-    }
   },
 
   setVolume(volume) {
@@ -1432,11 +1417,7 @@ function planNext(auto: boolean): NextPlan | null {
 }
 
 async function advance(auto: boolean, autoplay = true): Promise<void> {
-  let plan = planNext(auto);
-  if (!plan && usePlayer.getState().autoplay) {
-    await refillAutoplay(true);
-    plan = planNext(auto);
-  }
+  const plan = planNext(auto);
   if (!plan) {
     // The end: leave the last track loaded and paused, as a music app does.
     if (auto) usePlayer.setState({ status: 'paused' });
@@ -1469,7 +1450,7 @@ async function advance(auto: boolean, autoplay = true): Promise<void> {
   await startAt(plan.index, { auto, autoplay });
 }
 
-/** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
+/** Once a track is under way: prune hand-queued tracks already played. */
 function afterTrackStarted() {
   const { queue, index } = usePlayer.getState();
   const played = new Set(playedUserQueueIndices(queue.map((e) => e.tier), index));
@@ -1479,7 +1460,6 @@ function afterTrackStarted() {
       index: index - [...played].filter((i) => i < index).length,
     });
   }
-  void refillAutoplay();
   warmNextAddonSearch();
   scheduleNextPrefetch();
 }
@@ -1655,106 +1635,10 @@ async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]
   return true;
 }
 
-// ---- AutoPlay ---------------------------------------------------------------------
+// ---- Radio -------------------------------------------------------------------------
 
-/**
- * How many AutoPlay tracks wait after the playing one (Autoplay.MAX_QUEUED_AUTOPLAY).
- * Topped back up on every track change, as on the phone: a suggestion that
- * starts playing is replaced by a new one at the end, rather than the whole
- * station arriving in one burst once the queue has run dry.
- */
-const MAX_QUEUED_AUTOPLAY = 10;
 /** How many songs "Start radio" queues (the phone's radio page). */
 const RADIO_LENGTH = 25;
-let refilling: Promise<void> | null = null;
-/** The track the last top-up was seeded from, so one track isn't asked about twice. */
-let autoplaySeed: string | null = null;
-/** Seeds that gave nothing new, so the same empty radio isn't asked for again. */
-const exhaustedSeeds = new Set<string>();
-
-/**
- * [anySeed]: when the playing track's radio has nothing new left, seed from
- * the latest earlier track in the queue whose radio still might (the empty
- * queue watchdog, ensureAutoplay).
- */
-function refillAutoplay(force = false, anySeed = false): Promise<void> {
-  const { autoplay, repeat, queue, index } = usePlayer.getState();
-  if (!autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
-  // A party's AutoPlay goes through the server (party/partySync.ts), never straight onto this queue.
-  if (partyHooks?.inParty()) return Promise.resolve();
-  const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
-  if (needed <= 0) return Promise.resolve();
-  // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
-  const playing = queue[index]?.track;
-  // An addon or disk-only track has no YouTube radio: the latest YouTube track before it seeds instead.
-  const seedable = (id: string) => !exhaustedSeeds.has(id) && !id.startsWith('src:') && !id.startsWith('disk:');
-  let seed = playing;
-  if (seed && !seedable(seed.videoId) && (anySeed || seed.videoId.startsWith('src:') || seed.videoId.startsWith('disk:'))) {
-    seed = queue
-      .slice(0, index)
-      .reverse()
-      .find((e) => seedable(e.track.videoId))?.track;
-  }
-  if (!playing || !seed || exhaustedSeeds.has(seed.videoId)) return Promise.resolve();
-  if (!force && autoplaySeed === seed.videoId) return Promise.resolve();
-  autoplaySeed = seed.videoId;
-  refilling ??= (async () => {
-    try {
-      const { fetchRadio } = await import('@/data/music/api');
-      const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
-      const current = usePlayer.getState();
-      const extra = extendStation(
-        current.queue.map((e) => e.track),
-        candidates,
-        needed,
-        // Music-only stations stay on catalogue cuts even when a video seeded them.
-        seedIsVideo && !musicOnlyActive(),
-      );
-      if (!extra.length) {
-        exhaustedSeeds.add(seed.videoId);
-        return;
-      }
-      const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
-      // Still on the same track? One that moved on gets its own top-up.
-      if (current.queue[current.index]?.track.videoId !== playing.videoId || !current.autoplay) {
-        autoplaySeed = null;
-        return;
-      }
-      usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
-      trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}'s radio`, seed.videoId);
-    } catch (error) {
-      trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seed.videoId);
-      autoplaySeed = null;
-    } finally {
-      refilling = null;
-    }
-  })();
-  return refilling;
-}
-
-/** How often an empty AutoPlay is asked for again while a track plays. */
-const EMPTY_RETRY_MS = 15_000;
-let lastEmptyRetry = 0;
-
-/**
- * The watchdog for an AutoPlay that is on but has nothing after the playing
- * track. A top-up runs only when a track starts, so a radio that failed to
- * load (a network blip, the extension not ready yet), one dropped because the
- * track changed while it loaded, or a seed whose radio had nothing new left
- * the queue empty until the music stopped. Called as the track plays.
- */
-function ensureAutoplay() {
-  const { autoplay, repeat, queue, index, status } = usePlayer.getState();
-  if (!autoplay || repeat !== 'off' || index < 0 || status !== 'playing' || partyHooks?.inParty()) return;
-  if (index + 1 < queue.length || refilling) return;
-  // Only addon rows so far: no YouTube radio to ask for (refillAutoplay's seed).
-  if (queue.slice(0, index + 1).every((e) => e.track.videoId.startsWith('src:'))) return;
-  const now = Date.now();
-  if (now - lastEmptyRetry < EMPTY_RETRY_MS) return;
-  lastEmptyRetry = now;
-  trackLog.i('AutoPlay is on but nothing is queued; asking for the radio again', queue[index]?.track.videoId ?? null);
-  void refillAutoplay(true, true);
-}
 
 // ---- Crossfade ----------------------------------------------------------------------
 
@@ -2264,7 +2148,6 @@ function bindExclusiveEvents() {
         navigator.mediaSession.playbackState = st.paused ? 'paused' : 'playing';
       }
       updatePositionState();
-      ensureAutoplay();
     }
   });
 
@@ -2341,7 +2224,6 @@ function bindElement(deck: Deck, n: number) {
   element.addEventListener('timeupdate', () => {
     if (!inFront()) return;
     maybeCrossfade();
-    ensureAutoplay();
   });
   for (const event of ['durationchange', 'ratechange', 'seeked'] as const) {
     element.addEventListener(event, () => {

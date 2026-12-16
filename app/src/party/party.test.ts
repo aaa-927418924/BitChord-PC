@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ServerClock } from './clock';
 import { cleanCode, inviteUrl, parseInvite } from './invite';
-import { EMPTY_PLAYBACK, type PartyMember, type PartyQueue, type PartyTrack } from './models';
-import { autoplaySupplierId, detectSingleMove, partyQueueIndexOf, partyUpcomingAfter } from './queueReading';
+import { EMPTY_PLAYBACK, type PartyQueue, type PartyTrack } from './models';
+import { detectSingleMove, partyQueueIndexOf, partyUpcomingAfter } from './queueReading';
 
 // ServerClockTest.kt, case for case.
 describe('ServerClock', () => {
@@ -86,28 +86,6 @@ describe('party queue reading', () => {
     expect(detectSingleMove(['a', 'b', 'c', 'd'], ['a', 'c', 'd', 'b'])).toEqual({ fromIndex: 1, toIndex: 3, videoId: 'b' });
     expect(detectSingleMove(['a', 'b', 'c', 'd'], ['b', 'a', 'd', 'c'])).toBeNull();
     expect(detectSingleMove(['a', 'b'], ['a', 'b'])).toBeNull();
-  });
-});
-
-describe('AutoPlay supplier', () => {
-  const m = (memberId: string, isHost: boolean, connected: boolean): PartyMember => ({
-    memberId,
-    userId: '',
-    displayName: memberId,
-    avatarUrl: null,
-    isHost,
-    connected,
-    joinedAtMs: 0,
-    lastSeenMs: 0,
-  });
-
-  it('is the host while connected, else the lowest connected member', () => {
-    expect(autoplaySupplierId([m('z', true, true), m('a', false, true)], false)).toBe('z');
-    expect(autoplaySupplierId([m('z', true, false), m('c', false, true), m('b', false, true)], false)).toBe('b');
-  });
-
-  it('has no stand-in for a host who locked the party', () => {
-    expect(autoplaySupplierId([m('z', true, false), m('a', false, true)], true)).toBeNull();
   });
 });
 

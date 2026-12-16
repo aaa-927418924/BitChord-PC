@@ -209,13 +209,13 @@ function adoptMembership(base: string, membership: PartyMembership): string {
   return membership.code;
 }
 
-export async function createParty(options: { maxMembers?: number; autoplayEnabled: boolean }): Promise<string> {
+export async function createParty(options: { maxMembers?: number; autoplayEnabled?: boolean } = {}): Promise<string> {
   if (useParty.getState().code) await leaveParty();
   const base = idleServer();
   try {
     const membership = await request<PartyMembership>(`${base}/api/parties`, {
       method: 'POST',
-      body: JSON.stringify({ ...(await identity()), maxMembers: options.maxMembers ?? 5, autoplayEnabled: options.autoplayEnabled }),
+      body: JSON.stringify({ ...(await identity()), maxMembers: options.maxMembers ?? 5, autoplayEnabled: false }),
     });
     return adoptMembership(base, membership);
   } catch (error) {
@@ -354,7 +354,6 @@ export const party = {
     control('queueMove', { fromIndex, toIndex, ...(videoId && { videoId }) }),
   setMaxMembers: (maxMembers: number) => control('setMaxMembers', { maxMembers }),
   kick: (memberId: string) => control('kick', { memberId }),
-  setAutoplay: (enabled: boolean) => control('setAutoplay', { enabled }),
   setHostOnlyControl: (enabled: boolean) => control('setHostOnlyControl', { enabled }),
 };
 

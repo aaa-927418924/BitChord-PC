@@ -1,4 +1,4 @@
-import { AudioLines, AudioWaveform, Gauge, ListMusic, MonitorSmartphone, RefreshCw, Speaker } from 'lucide-react';
+import { AudioLines, AudioWaveform, Gauge, MonitorSmartphone, RefreshCw, Speaker } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { Select } from '@/components/Select';
@@ -30,16 +30,15 @@ function formatRateKhz(hz: number): string {
   return Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
 }
 
-/** Playback settings: autoplay, crossfade, automix, nerd stats, and experimental direct DAC output. */
+/** Playback settings: crossfade, loudness, automix, nerd stats, and experimental direct DAC output. */
 export default function PlaybackSettingsPage() {
-  const autoplay = usePlayer((s) => s.autoplay);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const automix = usePlayer((s) => s.automix);
   const automixBars = usePlayer((s) => s.automixBars);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
   const syncSong = usePlayer((s) => s.syncSong);
   const loudnessNormalization = usePlayer((s) => s.loudnessNormalization);
-  const { setAutoplay, setCrossfade, setAutomixBars, setShowNerdStats, setSyncSong, setLoudnessNormalization } = usePlayer.getState();
+  const { setCrossfade, setAutomixBars, setShowNerdStats, setSyncSong, setLoudnessNormalization } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
 
   const settings = useDesktopSettings();
@@ -122,13 +121,6 @@ export default function PlaybackSettingsPage() {
       <PageHeader title="Playback" back fallback="/settings" />
       <div className={settingsUi.body}>
         <section className={settingsUi.group}>
-          <Toggle
-            label="AutoPlay"
-            detail="When the queue ends, keep playing similar music."
-            icon={<ListMusic size={18} />}
-            checked={autoplay}
-            onChange={setAutoplay}
-          />
           <Toggle
             label="Loudness Normalization"
             detail="Evens out volume between songs using the source's loudness data. Loud tracks are turned down; quiet tracks are never boosted."

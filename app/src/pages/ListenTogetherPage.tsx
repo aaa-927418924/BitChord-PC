@@ -19,7 +19,6 @@ import {
   savePartySettings,
   useParty,
 } from '@/party/listenTogether';
-import { usePlayer } from '@/state/player';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
 
@@ -75,8 +74,7 @@ function StartOrJoin({ signedIn }: { signedIn: boolean }) {
   const navigate = useNavigate();
   const [code, setCode] = useState('');
   const [settings, setSettings] = useState(partySettings);
-  const autoplay = usePlayer((s) => s.autoplay);
-  const create = useMutation({ mutationFn: () => createParty({ autoplayEnabled: autoplay }) });
+  const create = useMutation({ mutationFn: () => createParty() });
   const update = (change: Partial<typeof settings>) => {
     savePartySettings(change);
     setSettings(partySettings());
@@ -258,12 +256,6 @@ function InParty() {
 
       <h2 className={settingsUi.sectionHeader}>Party</h2>
       <section className={settingsUi.group}>
-        <Toggle
-          label="AutoPlay"
-          detail="Keep the party going with similar music when the queue runs out."
-          checked={state.playback.autoplayEnabled}
-          onChange={(on) => !locked && party.setAutoplay(on)}
-        />
         {isHost && (
           <Toggle
             label="Only I control the music"

@@ -3,7 +3,7 @@ import type { QueueTier } from '@/playback/queue/timeline';
 import { getAudio, partyPlayer, setPartyHooks, syncPartyMixing, usePlayer } from '@/state/player';
 import { controlsLocked, msUntilStart, party, partyPositionMs, useParty, type PartyState } from './listenTogether';
 import type { PartyTrack } from './models';
-import { autoplaySupplierId, detectSingleMove, partyQueueIndexOf, partyUpcomingAfter } from './queueReading';
+import { detectSingleMove, partyQueueIndexOf } from './queueReading';
 
 /**
  * Makes the player obey the party, and the party obey this player: a port of
@@ -36,9 +36,6 @@ const DEFERRED_PLAY_TIMEOUT_MS = 1_800;
 const PUBLISH_DEBOUNCE_MS = 120;
 const INTENT_QUIET_MS = 4_500;
 const MAX_UPCOMING = 25;
-/** Autoplay.MAX_QUEUED_AUTOPLAY. */
-const MAX_QUEUED_AUTOPLAY = 10;
-const QUEUE_ECHO_TIMEOUT_MS = 5_000;
 
 // ---- Tracks across the boundary ----------------------------------------------------
 
@@ -378,60 +375,6 @@ function onLeftParty(): void {
   );
 }
 
-// ---- AutoPlay: one supplier for the whole party ------------------------------------------
-
-let autoplaySeed: string | null = null;
-let topping: Promise<void> | null = null;
-
-/**
- * Tops the party up to 10 AutoPlay tracks after the playing one, from the
- * elected supplier only, counted against the server's queue (never the local
- * copy, which lags while reconcile is held off) and one batch at a time,
- * waiting for its echo: otherwise the same station went out twice.
- */
-function maybeTopUpAutoplay(): void {
-  const state = useParty.getState();
-  const playing = state.playback.track;
-  if (!state.code || !playing || !state.playback.autoplayEnabled) return;
-  if (autoplaySupplierId(state.members, state.hostOnlyControl) !== state.you?.memberId) return;
-  if (partyQueueIndexOf(state.queue, state.playback, playing.videoId) < 0) return;
-  const waiting = partyUpcomingAfter(state.queue, state.playback, playing.videoId);
-  const needed = MAX_QUEUED_AUTOPLAY - waiting.filter((t) => t.fromAutoplay).length;
-  if (needed <= 0 || autoplaySeed === playing.videoId || topping) return;
-  autoplaySeed = playing.videoId;
-  topping = (async () => {
-    try {
-      const [{ fetchRadio }, { extendStation }] = await Promise.all([import('@/data/music/api'), import('@/playback/queue/builder')]);
-      const { candidates, seedIsVideo } = await fetchRadio(playing.videoId);
-      const latest = useParty.getState();
-      if (latest.playback.track?.videoId !== playing.videoId) return;
-      const existing = [...usePlayer.getState().queue.map((e) => e.track), ...latest.queue.items.map(fromPartyTrack)];
-      const extra = extendStation(existing, candidates, needed, seedIsVideo);
-      const waitingIds = new Set(partyUpcomingAfter(latest.queue, latest.playback, playing.videoId).map((t) => t.videoId));
-      const fresh = extra.filter((t) => !waitingIds.has(t.videoId));
-      if (!fresh.length) return;
-      party.queueAdd(fresh.map((t) => ({ ...toPartyTrack(t, 'autoplay') })));
-      const added = fresh[0]!.videoId;
-      const landed = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => (off(), resolve(false)), QUEUE_ECHO_TIMEOUT_MS);
-        const off = useParty.subscribe((s) => {
-          if (s.queue.items.some((t) => t.videoId === added)) {
-            clearTimeout(timer);
-            off();
-            resolve(true);
-          }
-        });
-      });
-      // Refused (a full queue, a locked party): free the seed to try again.
-      if (!landed) autoplaySeed = null;
-    } catch {
-      autoplaySeed = null;
-    } finally {
-      topping = null;
-    }
-  })();
-}
-
 // ---- Wiring ---------------------------------------------------------------------------
 
 /** Starts following the party; returns the stop. Mounted once, in the shell. */
@@ -457,11 +400,9 @@ export function startPartySync(): () => void {
     // Every control this device sent has come back around (or someone moved the party past ours).
     if (state.playback.seq >= awaitPlaybackSeq && state.queue.seq >= awaitQueueSeq) reconcileQuietUntil = 0;
     reconcile();
-    maybeTopUpAutoplay();
   });
   const tick = setInterval(() => {
     reconcile();
-    maybeTopUpAutoplay();
   }, TICK_MS);
   return () => {
     off();

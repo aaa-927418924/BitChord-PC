@@ -110,7 +110,7 @@ export interface Load {
   shuffle?: boolean;
 }
 
-export type ControlAction = 'play' | 'pause' | 'seek' | 'next' | 'previous' | 'jump' | 'volume' | 'repeat' | 'shuffle' | 'autoplay' | 'stop';
+export type ControlAction = 'play' | 'pause' | 'seek' | 'next' | 'previous' | 'jump' | 'volume' | 'repeat' | 'shuffle' | 'stop';
 
 export interface Control {
   t: 'control';
@@ -125,8 +125,6 @@ export interface Control {
   repeat?: Repeat;
   /** shuffle: on or off. */
   shuffle?: boolean;
-  /** autoplay: AutoPlay on or off; a setting both devices share, sent whenever either changes it. */
-  autoplay?: boolean;
 }
 
 /** The sender has taken the music back; the receiver stops being the speaker. */

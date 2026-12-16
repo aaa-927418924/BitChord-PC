@@ -19,7 +19,7 @@ export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null
   };
 }
 
-/** One song on its own (Search, Home, a shelf): the queue is that song, then AutoPlay. */
+/** One song on its own (Search, Home, a shelf): the queue is just that song. */
 export function playTrack(item: Track | MusicItem, fallbackArtwork?: string | null, source?: QueueSource) {
   const track = toTrack(item, fallbackArtwork);
   usePlayer.getState().playTrack(track, source ?? { title: track.title, type: 'other' });

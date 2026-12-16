@@ -1,4 +1,4 @@
-import type { PartyMember, PartyPlayback, PartyQueue, PartyTrack } from './models';
+import type { PartyPlayback, PartyQueue, PartyTrack } from './models';
 
 /**
  * Where [videoId] is in the party's queue: PartyQueueReading.kt.
@@ -55,17 +55,4 @@ export function detectSingleMove(before: string[], after: string[], baseOffset =
     }
   }
   return null;
-}
-
-/**
- * The one member who tops up AutoPlay (Autoplay.autoplaySupplierId): the
- * host while connected, else the lowest connected member id; nobody stands in
- * for a host who has locked the party.
- */
-export function autoplaySupplierId(members: PartyMember[], hostOnlyControl: boolean): string | null {
-  const host = members.find((m) => m.isHost && m.connected)?.memberId ?? null;
-  if (hostOnlyControl) return host;
-  if (host) return host;
-  const connected = members.filter((m) => m.connected).map((m) => m.memberId).sort();
-  return connected[0] ?? null;
 }

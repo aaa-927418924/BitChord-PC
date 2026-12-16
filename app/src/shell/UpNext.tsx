@@ -1,17 +1,16 @@
-﻿import { party, useParty } from '@/party/listenTogether';
-import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
+﻿import { MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { useBitPerfectBypass } from '@/desktop';
 import { Artwork } from '@/components/music/Artwork';
 import { formatDuration } from '@/components/music/links';
-import { autoplaySectionStart, upcomingUserQueueIndices, type QueueEntry } from '@/playback/queue/timeline';
+import { upcomingUserQueueIndices, type QueueEntry } from '@/playback/queue/timeline';
 import { useTurnOnAutomix } from '@/shell/AutomixWarning';
 import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
 
-// Circular buttons matching FullScreenPlayer's ╬ô├┐├Ñ and ╬ô├»┬╗ circles (key colour when AutoPlay is on).
+// Circular buttons matching FullScreenPlayer's ╬ô├┐├Ñ and ╬ô├»┬╗ circles.
 const circleButton =
-  'grid size-8 flex-none place-items-center rounded-full bg-quinary text-primary transition-colors duration-100 hover:bg-quaternary aria-pressed:text-key';
+  'grid size-8 flex-none place-items-center rounded-full bg-quinary text-primary transition-colors duration-100 hover:bg-quaternary';
 const list = 'flex flex-col';
 
 /** A row: 55px, [art] 40px [title] 1fr [right] 40px, gap 12px, radius 6px; a key-colour line where a drag would drop. */
@@ -299,31 +298,23 @@ function QueueScrollContainer({ sidePanel, children }: { sidePanel: boolean; chi
   return <PillScrollArea>{children}</PillScrollArea>;
 }
 
-/** Apple's Up Next (report §7), over the three-tier queue: what's next, then AutoPlay's section. */
+/** Apple's Up Next (report §7): what's next after the playing track. */
 export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
-  const localAutoplay = usePlayer((s) => s.autoplay);
-  // In a party AutoPlay is the party's setting (Autoplay.autoplayEnabledFor).
-  const inParty = useParty((s) => !!s.code);
-  const partyAutoplay = useParty((s) => s.playback.autoplayEnabled);
-  const autoplay = inParty ? partyAutoplay : localAutoplay;
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const automix = usePlayer((s) => s.automix);
   const exclusiveActive = usePlayer((s) => Boolean(s.exclusiveState?.active));
   const mixerBypassed = useBitPerfectBypass(exclusiveActive);
-  const { clearUpNext, setAutoplay, setCrossfade, move } = usePlayer.getState();
+  const { clearUpNext, setCrossfade, move } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const close = useCallback(() => setAnchor(null), []);
 
   const tiers = queue.map((e) => e.tier);
-  const autoplayAt = autoplaySectionStart(tiers, index);
   const canClear = upcomingUserQueueIndices(tiers, index).length > 0;
   const upcoming = queue.map((entry, at) => ({ entry, at })).filter(({ at }) => at > index);
-  const beforeAutoplay = upcoming.filter(({ at }) => at < autoplayAt);
-  const afterAutoplay = upcoming.filter(({ at }) => at >= autoplayAt);
   const playingFrom = queue[index]?.source?.title;
 
   const rows = (items: typeof upcoming) =>
@@ -353,15 +344,6 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
             Clear
           </button>
         )}
-        <button
-          className={circleButton}
-          aria-label="AutoPlay"
-          title="AutoPlay: keep playing similar music when the queue ends"
-          aria-pressed={autoplay}
-          onClick={() => (inParty ? party.setAutoplay(!autoplay) : setAutoplay(!autoplay))}
-        >
-          <InfinityIcon size={18} strokeWidth={2.2} />
-        </button>
         <button className={circleButton} aria-label="Playback options" aria-haspopup="menu" onClick={(e) => setAnchor(e.currentTarget)}>
           <MoreHorizontal size={18} />
         </button>
@@ -393,16 +375,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
         </div>
       ) : (
         <QueueScrollContainer sidePanel={sidePanel}>
-          <ol className={list}>{rows(beforeAutoplay)}</ol>
-          {afterAutoplay.length > 0 && (
-            <>
-              <h4 className="mx-2.5 mt-[18px] mb-0.5 flex items-center gap-1.5 type-callout-emphasized">
-                <InfinityIcon size={14} strokeWidth={2.4} /> AutoPlay
-              </h4>
-              <p className="mx-2.5 mb-2 type-callout text-secondary">Similar music, from YouTube MusicΓÇÖs radio.</p>
-              <ol className={list}>{rows(afterAutoplay)}</ol>
-            </>
-          )}
+          <ol className={list}>{rows(upcoming)}</ol>
         </QueueScrollContainer>
       )}
     </>
