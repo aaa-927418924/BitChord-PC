@@ -15,7 +15,16 @@ type Option = { kind: 'query'; text: string; typed: string; rest: string } | { k
  * a glass dropdown of completions, then artist, album and song suggestions.
  * Arrow keys move through it; Enter picks; Escape closes.
  */
-export function SearchField({ initial, onSearch }: { initial: string; onSearch: (query: string) => void }) {
+export function SearchField({
+  initial,
+  onSearch,
+  customBackground = false,
+}: {
+  initial: string;
+  onSearch: (query: string) => void;
+  /** Use a translucent glass field over the custom app background instead of the solid page colour. */
+  customBackground?: boolean;
+}) {
   const [value, setValue] = useState(initial);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -70,7 +79,9 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
         <Search size={15} strokeWidth={2.4} className="pointer-events-none absolute left-2.5 text-secondary" aria-hidden="true" />
         <input
           ref={input}
-          className="h-[38px] w-full rounded-pill border border-search-border bg-page pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden"
+          className={`h-[38px] w-full rounded-pill border border-search-border pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden ${
+            customBackground ? 'bg-glass [backdrop-filter:saturate(180%)_blur(20px)]' : 'bg-page'
+          }`}
           type="search"
           value={value}
           placeholder="Artists, Songs, Lyrics, and More"

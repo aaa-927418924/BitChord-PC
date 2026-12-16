@@ -5,7 +5,6 @@ import { PrefetchLink } from '@/components/PrefetchLink';
 import { BackButton, overlayGlassButtonClass } from '@/components/BackButton';
 import { ShareIcon } from '@/components/icons/MenuIcons';
 import { PlayIcon } from '@/components/icons/Transport';
-import { desktop } from '@/desktop';
 import { Artwork } from '@/components/music/Artwork';
 import { DescriptionText } from '@/components/music/DescriptionText';
 import { ExplicitBadge } from '@/components/music/ExplicitBadge';
@@ -486,8 +485,8 @@ export default function ArtistPage() {
     () => (useAppleVisual && apple ? { background: apple.background, dark: luminance(apple.background) < 0.34 } : heroColor),
     [useAppleVisual, apple, heroColor],
   );
-  const darkSurface = tint ? tint.dark : isDarkTheme;
-  usePageTint(tint);
+  const activeTint = usePageTint(tint);
+  const darkSurface = activeTint ? activeTint.dark : isDarkTheme;
   const rawArtistColor = pickRawArtistColor(useAppleVisual ? apple : null, heroColor?.accent);
   const sidebarArtistIconColor = pickArtistIconColor(rawArtistColor, isDarkTheme);
   // Overlay controls always sit inside a dark smoked-glass pill so keeping a luminous artist tint (>= 0.62) guarantees legibility on both white and black photos.
@@ -518,7 +517,6 @@ export default function ArtistPage() {
     appleMatch ?? (apple ? { width: apple.heroAspect, height: 1 } : null),
   );
 
-  const hasWindowControls = Boolean(desktop?.windowControls && desktop.platform !== 'darwin');
   const shareUrl = data.id.startsWith('UC')
     ? `https://music.youtube.com/channel/${data.id}`
     : `https://music.youtube.com/browse/${data.id}`;
@@ -538,7 +536,7 @@ export default function ArtistPage() {
         <BackButton variant="overlay" className="absolute top-4 left-(--body-gutter) z-2" />
         <button
           type="button"
-          className={`${overlayGlassButtonClass} absolute ${hasWindowControls ? 'top-[52px]' : 'top-4'} right-(--body-gutter) z-2`}
+          className={`${overlayGlassButtonClass} absolute top-4 right-(--body-gutter) z-2`}
           style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}
           aria-label="Share artist"
           title="Share"
@@ -625,12 +623,12 @@ export default function ArtistPage() {
           aria-hidden="true"
         />
         <div
-          className="pointer-events-none absolute inset-0 z-1 bg-[linear-gradient(90deg,var(--page-tint,var(--pageBG))_0%,color-mix(in_srgb,var(--page-tint,var(--pageBG))_86%,transparent)_3%,color-mix(in_srgb,var(--page-tint,var(--pageBG))_48%,transparent)_8%,color-mix(in_srgb,var(--page-tint,var(--pageBG))_14%,transparent)_13%,transparent_18%)] max-sm:hidden"
+          className="pointer-events-none absolute inset-0 z-1 bg-[linear-gradient(90deg,var(--page-tint,var(--page-tint-fallback,var(--pageBG)))_0%,color-mix(in_srgb,var(--page-tint,var(--page-tint-fallback,var(--pageBG)))_86%,transparent)_3%,color-mix(in_srgb,var(--page-tint,var(--page-tint-fallback,var(--pageBG)))_48%,transparent)_8%,color-mix(in_srgb,var(--page-tint,var(--page-tint-fallback,var(--pageBG)))_14%,transparent)_13%,transparent_18%)] max-sm:hidden"
           aria-hidden="true"
         />
         {/* The image melts into the page at the bottom (Apple's masked blur frame), into Apple's colour when the page is tinted with it. */}
         <div
-          className="pointer-events-none absolute inset-0 z-1 bg-[linear-gradient(180deg,transparent_45%,color-mix(in_srgb,var(--page-tint,var(--pageBG))_70%,transparent)_80%,var(--page-tint,var(--pageBG))_100%)]"
+          className="pointer-events-none absolute inset-0 z-1 bg-[linear-gradient(180deg,transparent_45%,color-mix(in_srgb,var(--page-tint,var(--page-tint-fallback,var(--pageBG)))_70%,transparent)_80%,var(--page-tint,var(--page-tint-fallback,var(--pageBG)))_100%)]"
           aria-hidden="true"
         />
         <div className="absolute inset-x-0 bottom-6 z-2 flex flex-col items-center gap-1.5 px-(--body-gutter) text-center">

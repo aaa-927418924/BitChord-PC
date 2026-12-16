@@ -313,6 +313,8 @@ export default function AppearanceSettingsPage() {
   const [lyrics, setLyrics] = useState(false);
   const theme = useUi((s) => s.theme);
   const setTheme = useUi((s) => s.setTheme);
+  const pageTintEnabled = useUi((s) => s.pageTintEnabled);
+  const setPageTintEnabled = useUi((s) => s.setPageTintEnabled);
   const fullScreenTheme = useUi((s) => s.fullScreenTheme);
   const setFullScreenTheme = useUi((s) => s.setFullScreenTheme);
   const motion = useAppleSettings((s) => s.motion);
@@ -362,6 +364,16 @@ export default function AppearanceSettingsPage() {
         </section>
 
         <BackgroundSettings />
+
+        <section className={`${settingsUi.group} mt-3`}>
+          <Toggle
+            label="Artwork Page Tint"
+            detail="Colour playlist, album and artist pages from their artwork. Turn off to keep your background image."
+            icon={<Palette size={18} />}
+            checked={pageTintEnabled}
+            onChange={setPageTintEnabled}
+          />
+        </section>
 
         {!config.desktop && (
           <section className={`${settingsUi.group} mt-3`}>

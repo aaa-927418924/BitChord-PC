@@ -539,7 +539,7 @@ describe('ArtistPage Back & Share buttons', () => {
     expect(shareBtn).not.toBeNull();
     expect(shareBtn.className).toContain(overlayGlassButtonClass);
     expect(shareBtn.className).toContain('right-(--body-gutter)');
-    expect(shareBtn.className).toContain('top-[52px]');
+    expect(shareBtn.className).toContain('top-4');
     act(() => shareBtn.click());
     expect(mockCopyText).toHaveBeenCalledWith('https://music.youtube.com/channel/UC_ARTIST_99', 'Link copied');
   });

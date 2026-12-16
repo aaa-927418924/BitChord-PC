@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { useUi } from '@/state/ui';
 import type { ArtworkColor } from './artworkColor';
 
 let currentPageTint: ArtworkColor | null = null;
@@ -39,17 +40,20 @@ export function useIsDarkTheme(): boolean {
  * Tints the whole scrolling page with the artwork's colour while a detail
  * page is open, as Apple's album and playlist pages do (report §3,
  * `has-theme-override`). The text colours that sit on it are switched in
- * tokens.css by `data-tint`.
+ * tokens.css by `data-tint`. Appearance settings can switch the effect off;
+ * returns the tint that is actually active.
  */
-export function usePageTint(color: ArtworkColor | null) {
+export function usePageTint(color: ArtworkColor | null): ArtworkColor | null {
+  const enabled = useUi((s) => s.pageTintEnabled);
+  const active = enabled ? color : null;
   useEffect(() => {
     const page = document.getElementById('scrollable-page');
-    if (!page || !color) return;
+    if (!page || !active) return;
     const owner = Symbol('page-tint');
     activeTintOwner = owner;
-    page.style.setProperty('--page-tint', color.background);
-    page.dataset.tint = color.dark ? 'dark' : 'light';
-    setActiveTint(color);
+    page.style.setProperty('--page-tint', active.background);
+    page.dataset.tint = active.dark ? 'dark' : 'light';
+    setActiveTint(active);
     return () => {
       if (activeTintOwner !== owner) return;
       activeTintOwner = null;
@@ -57,7 +61,8 @@ export function usePageTint(color: ArtworkColor | null) {
       delete page.dataset.tint;
       setActiveTint(null);
     };
-  }, [color]);
+  }, [active]);
+  return active;
 }
 
 /**

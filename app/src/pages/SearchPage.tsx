@@ -21,6 +21,7 @@ import { isMusicItemCurrent, isTrackRowCurrent } from '@/components/music/nowPla
 import { PlayingIndicator } from '@/components/music/PlayingIndicator';
 import { SkeletonBlock, SkeletonLine } from '@/components/Skeleton';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
+import { useBackgroundSettings } from '@/state/background';
 import { usePlayer } from '@/state/player';
 
 const KIND_LABEL: Record<MusicItem['kind'], string> = {
@@ -235,6 +236,7 @@ function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange:
 /** Search (report §6): a sticky bar with the field, then categories or grouped results. */
 export default function SearchPage() {
   const { missing } = useYouTubeReady();
+  const hasCustomBackground = useBackgroundSettings((s) => Boolean(s.imageUrl));
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
   const scope = config.desktop && params.get('in') === 'addons' ? 'addons' : 'music';
@@ -248,8 +250,14 @@ export default function SearchPage() {
         a layer behind it, not on the bar: an element with a backdrop-filter is a backdrop root, so
         the suggestions inside it could only blur the bar itself and showed the page underneath unblurred.
       */}
-      <div className="sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) py-3 before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)]">
-        <SearchField initial={query} onSearch={(q) => setSearch(q)} />
+      <div
+        className={`sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) py-3 ${
+          hasCustomBackground
+            ? ''
+            : 'before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)]'
+        }`}
+      >
+        <SearchField initial={query} onSearch={(q) => setSearch(q)} customBackground={hasCustomBackground} />
       </div>
       <ScopePicker scope={scope} onChange={(next) => setSearch(query, next)} />
       {scope === 'addons' ? (

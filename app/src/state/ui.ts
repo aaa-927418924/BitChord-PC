@@ -45,6 +45,9 @@ interface UiState {
   /** Appearance: follows the OS ('system'), or forced 'light' / 'dark'. */
   theme: ThemePreference;
   setTheme: (theme: ThemePreference) => void;
+  /** Appearance: tint playlist, album and artist pages with their artwork's colour. */
+  pageTintEnabled: boolean;
+  setPageTintEnabled: (enabled: boolean) => void;
   /** Open modals that push the underlying surface back. */
   modalDepth: number;
   pushModalDepth: () => void;
@@ -66,6 +69,7 @@ const FS_PANEL_KEY = 'bitchord:fs-panel';
 const FS_THEME_KEY = 'bitchord:fs-theme';
 const SIDEBAR_WIDTH_KEY = 'bitchord:sidebar-width';
 const SIDE_PANEL_WIDTH_KEY = 'bitchord:side-panel-width';
+const PAGE_TINT_KEY = 'bitchord:page-tint';
 
 function readInitialWidth(key: string, fallback: number, clamp: (width: number) => number): number {
   try {
@@ -130,6 +134,14 @@ function readInitialTheme(): ThemePreference {
   return pref;
 }
 
+function readInitialPageTint(): boolean {
+  try {
+    return localStorage.getItem(PAGE_TINT_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
 export const useUi = create<UiState>()((set) => ({
   sidePanel: null,
   toggleSidePanel: (panel) => set((s) => ({ sidePanel: s.sidePanel === panel ? null : panel })),
@@ -191,6 +203,15 @@ export const useUi = create<UiState>()((set) => ({
     localStorage.setItem(THEME_KEY, theme);
     applyTheme(theme, true);
     set({ theme });
+  },
+  pageTintEnabled: readInitialPageTint(),
+  setPageTintEnabled: (pageTintEnabled) => {
+    try {
+      localStorage.setItem(PAGE_TINT_KEY, pageTintEnabled ? '1' : '0');
+    } catch {
+      // The toggle still applies for this session.
+    }
+    set({ pageTintEnabled });
   },
   modalDepth: 0,
   pushModalDepth: () => set((s) => ({ modalDepth: s.modalDepth + 1 })),

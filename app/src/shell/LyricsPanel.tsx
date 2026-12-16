@@ -4,7 +4,6 @@ import { Check, ChevronDown, Languages, Minus, Settings2, Speech } from 'lucide-
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PillLoader } from '@/components/PillLoader';
 import { useCanvas } from '@/data/spotify/canvas';
-import { desktop } from '@/desktop';
 import { getBridge } from '@/extension/bridge';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { LyricClock } from '@/lyrics/clock';
@@ -510,9 +509,6 @@ function useUngranted(): string[] {
 
 const NO_STATES: Partial<Record<LyricsSourceId, SourceState>> = {};
 
-/** The desktop window controls take the top 44px on Windows and Linux; keep the picker clear of them. */
-const PANEL_TOP = desktop?.windowControls && desktop.platform !== 'darwin' ? 'top-11' : 'top-0';
-
 /** The provider picker: which provider these lyrics are from, and the others' answers for this track. */
 function ProviderPicker({
   current,
@@ -544,7 +540,7 @@ function ProviderPicker({
       className={
         full
           ? 'flex items-center justify-between pb-1 opacity-0 transition-opacity duration-200 group-hover/panel:opacity-100 focus-within:opacity-100'
-          : `pointer-events-none absolute inset-x-0 ${flushTop ? 'top-2' : PANEL_TOP} z-10 flex justify-center px-4 pt-1.5`
+          : `pointer-events-none absolute inset-x-0 ${flushTop ? 'top-2' : 'top-0'} z-10 flex justify-center px-4 pt-1.5`
       }
     >
       <div

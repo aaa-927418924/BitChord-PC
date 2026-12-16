@@ -2,7 +2,7 @@
 import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
-import { desktop, useBitPerfectBypass } from '@/desktop';
+import { useBitPerfectBypass } from '@/desktop';
 import { Artwork } from '@/components/music/Artwork';
 import { formatDuration } from '@/components/music/links';
 import { autoplaySectionStart, upcomingUserQueueIndices, type QueueEntry } from '@/playback/queue/timeline';
@@ -104,8 +104,6 @@ function Row({
     </li>
   );
 }
-
-const hasWindowControls = Boolean(desktop?.windowControls && desktop.platform !== 'darwin');
 
 const SCROLL_PROXIMITY_PX = 48;
 const MIN_THUMB_HEIGHT_PX = 28;
@@ -346,7 +344,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
 
   return (
     <>
-      <div className={`flex items-center gap-2 px-5 pb-3 ${sidePanel && hasWindowControls ? 'pt-[52px]' : 'pt-[23px]'}`}>
+      <div className="flex items-center gap-2 px-5 pt-[23px] pb-3">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 className="type-title-2-emphasized">Up Next</h3>
           {playingFrom && <p className="truncate type-callout text-secondary">Playing from {playingFrom}</p>}

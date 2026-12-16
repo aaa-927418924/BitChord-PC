@@ -26,7 +26,6 @@ import { MobileTopBar } from './MobileTopBar';
 import { PlayerBar } from './PlayerBar';
 import { SidePanel } from './SidePanel';
 import { Sidebar } from './Sidebar';
-import { WindowControls } from './WindowControls';
 import { AudioPipelineDialog } from './AudioPipelineDialog';
 import { AutomixOverviewDialog } from './AutomixOverviewDialog';
 import { SongInfoDialog } from './SongInfoDialog';
@@ -165,10 +164,24 @@ export function AppShell() {
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         />
       )}
-      <WindowControls />
       <div ref={canvasRef} className="relative min-h-0 overflow-hidden">
         {backgroundImage && (
           <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true" data-app-background>
+            {/* Blur with an SVG filter (edgeMode=duplicate) so the photo stays at its fitted size and edges don't bleed. */}
+            {backgroundBlur > 0 && (
+              <svg className="absolute size-0" focusable="false">
+                <filter
+                  id="bitchord-background-blur"
+                  x="0"
+                  y="0"
+                  width="100%"
+                  height="100%"
+                  colorInterpolationFilters="sRGB"
+                >
+                  <feGaussianBlur stdDeviation={backgroundBlur} edgeMode="duplicate" />
+                </filter>
+              </svg>
+            )}
             <img
               src={backgroundImage}
               alt=""
@@ -176,8 +189,7 @@ export function AppShell() {
               className="absolute inset-0 size-full object-cover"
               style={{
                 opacity: backgroundOpacity / 100,
-                filter: backgroundBlur > 0 ? `blur(${backgroundBlur}px)` : undefined,
-                transform: backgroundBlur > 0 ? `scale(${1 + backgroundBlur / 60})` : undefined,
+                filter: backgroundBlur > 0 ? 'url(#bitchord-background-blur)' : undefined,
               }}
             />
           </div>
