@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { MusicItem } from '@/data/music/types';
+import type { QueueSource } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
 import { Artwork } from './Artwork';
 import { ExplicitBadge } from './ExplicitBadge';
@@ -175,7 +176,15 @@ export function CircleLockup({ item, width = 160 }: { item: MusicItem; width?: n
 }
 
 /** A song row inside a shelf (report §2, track lockup): 40px art, title, byline. */
-export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => void }) {
+export function TrackLockup({
+  item,
+  onPlay,
+  source,
+}: {
+  item: MusicItem;
+  onPlay?: () => void;
+  source?: QueueSource | null;
+}) {
   const playable = isPlayable(item);
   const current = usePlayer(
     (s) =>
@@ -230,6 +239,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
       {isPlayable(item) && (
         <TrackMenu
           track={toTrack(item)}
+          source={source}
           className="grid size-7 place-items-center rounded-full opacity-0 transition-[opacity,color] duration-100 ease-in [color:var(--artist-icon,var(--keyColor))] group-hover/track:opacity-100 focus-visible:opacity-100 hover:bg-quinary data-open:opacity-100"
         />
       )}

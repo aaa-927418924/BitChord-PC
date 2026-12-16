@@ -44,6 +44,8 @@ export interface MonthBucket {
 export interface ListeningData {
   version: 1;
   months: Record<string, MonthBucket>;
+  /** Tracks removed from history, videoId -> time removed (ms). */
+  deleted?: Record<string, number>;
 }
 
 export interface ReplaySong {
@@ -88,7 +90,7 @@ export interface ReplaySummary {
 
 const MAX_MONTHS = 24;
 
-export const emptyListeningData = (): ListeningData => ({ version: 1, months: {} });
+export const emptyListeningData = (): ListeningData => ({ version: 1, months: {}, deleted: {} });
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -129,6 +131,9 @@ export function addListeningSample(
   const day = dayKey(at);
   const bucket = (data.months[month] ??= { month, tracks: {}, days: {} });
   const existing = bucket.tracks[trackId];
+  // Playing the track again after it was removed from history makes it a new
+  // entry, so a stale tombstone must not keep hiding it.
+  if (data.deleted) delete data.deleted[trackId];
   const plays = (countsAsPlay ? 1 : 0) + (existing?.plays ?? 0);
   bucket.tracks[trackId] = {
     ...(existing ?? { id: trackId, ms: 0, plays: 0 }),
@@ -145,6 +150,127 @@ export function addListeningSample(
   const hour = at.getHours();
   dayBucket.hours[hour] = (dayBucket.hours[hour] ?? 0) + deltaMs;
   return data;
+}
+
+/**
+ * Removes every trace of [trackId] from listening data — all months, days and
+ * hourly totals tracked per track — and records a tombstone so a peer's copy
+ * of the same play is hidden too. Returns whether anything changed.
+ */
+export function removeTrackFromListening(data: ListeningData, trackId: string, at: number = Date.now()): boolean {
+  let changed = false;
+  for (const month of Object.values(data.months)) {
+    if (month.tracks[trackId]) {
+      delete month.tracks[trackId];
+      changed = true;
+    }
+    for (const day of Object.values(month.days)) {
+      if (day.tracks[trackId]) {
+        delete day.tracks[trackId];
+        changed = true;
+      }
+    }
+  }
+  data.deleted ??= {};
+  const previous = data.deleted[trackId] ?? 0;
+  if (at > previous) {
+    data.deleted[trackId] = at;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Applies tombstones received from another device. A local play newer than the
+ * tombstone is kept (the track was listened to again after the removal);
+ * otherwise its local rows are deleted so this device's snapshot can't bring
+ * it back. Returns whether local data changed.
+ */
+export function applyTombstones(data: ListeningData, tombstones: Record<string, number> | null | undefined): boolean {
+  if (!tombstones) return false;
+  let changed = false;
+  data.deleted ??= {};
+  for (const [trackId, rawTime] of Object.entries(tombstones)) {
+    if (!Number.isFinite(rawTime) || rawTime <= 0) continue;
+    let newestLocal = 0;
+    for (const month of Object.values(data.months)) {
+      const track = month.tracks[trackId];
+      if (track && (track.last ?? 0) > newestLocal) newestLocal = track.last ?? 0;
+    }
+    if (newestLocal > rawTime) continue;
+    const removed = removeTrackFromListening(data, trackId, rawTime);
+    if (removed) changed = true;
+  }
+  return changed;
+}
+
+function newerMeta(into: StoredTrack, from: StoredTrack): void {
+  if (!into.title && from.title) into.title = from.title;
+  if (!into.artist && from.artist) into.artist = from.artist;
+  if (!into.album && from.album) into.album = from.album;
+  if (!into.albumId && from.albumId) into.albumId = from.albumId;
+  if (!into.artistId && from.artistId) into.artistId = from.artistId;
+  if (!into.art && from.art) into.art = from.art;
+  if (from.last && (!into.last || from.last > into.last)) into.last = from.last;
+}
+
+/**
+ * Merges this device's listening data with snapshots received from connected
+ * devices. Each source contributes independently; a track removed from history
+ * (any device's tombstone) is hidden unless a newer play exists. The result is
+ * a normal [ListeningData] for [summarizeListening].
+ */
+export function combineListeningData(local: ListeningData, remotes: readonly ListeningData[]): ListeningData {
+  const sources = [local, ...remotes];
+  const tombstones: Record<string, number> = {};
+  for (const source of sources) {
+    for (const [trackId, time] of Object.entries(source.deleted ?? {})) {
+      if (Number.isFinite(time) && time > (tombstones[trackId] ?? 0)) tombstones[trackId] = time;
+    }
+  }
+  const out = emptyListeningData();
+  for (const source of sources) {
+    for (const [monthKey, month] of Object.entries(source.months)) {
+      for (const [dayKey, day] of Object.entries(month.days)) {
+        let allowedDay = false;
+        let targetDay: DayBucket | null = null;
+        for (const [trackId, listened] of Object.entries(day.tracks)) {
+          const meta = month.tracks[trackId];
+          if (!meta || !Number.isFinite(listened.ms) || listened.ms <= 0) continue;
+          const removedAt = tombstones[trackId];
+          if (removedAt != null && (meta.last ?? 0) <= removedAt) continue;
+          allowedDay = true;
+          const targetMonth = (out.months[monthKey] ??= { month: monthKey, tracks: {}, days: {} });
+          const existingTrack = targetMonth.tracks[trackId];
+          if (existingTrack) {
+            existingTrack.ms += listened.ms;
+            existingTrack.plays += listened.plays;
+            newerMeta(existingTrack, meta);
+          } else {
+            targetMonth.tracks[trackId] = {
+              ...meta,
+              id: trackId,
+              ms: listened.ms,
+              plays: listened.plays,
+            };
+          }
+          targetDay ??= (targetMonth.days[dayKey] ??= { hours: Array.from({ length: 24 }, () => 0), tracks: {} });
+          const existingDay = targetDay.tracks[trackId];
+          if (existingDay) {
+            existingDay.ms += listened.ms;
+            existingDay.plays += listened.plays;
+          } else {
+            targetDay.tracks[trackId] = { ms: listened.ms, plays: listened.plays };
+          }
+        }
+        if (!allowedDay || !targetDay) continue;
+        for (let hour = 0; hour < 24; hour++) {
+          targetDay.hours[hour] = (targetDay.hours[hour] ?? 0) + (day.hours[hour] ?? 0);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /** Keeps the newest [MAX_MONTHS] months so the local store stays small. */

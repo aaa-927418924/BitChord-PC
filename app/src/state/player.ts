@@ -68,7 +68,13 @@ export interface AudioPipelineRuntime {
 }
 
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'error';
+/** 'off' is still understood on the wire from older devices, but never selected here. */
 export type RepeatMode = 'off' | 'all' | 'one';
+
+/** This app only loops: playlist repeat ('all') or the same track ('one'). Old 'off' becomes 'all'. */
+export function normalizeRepeat(mode: RepeatMode | null | undefined): RepeatMode {
+  return mode === 'one' ? 'one' : 'all';
+}
 
 /** Crossfade lengths offered, in seconds; 0 is off. */
 export const CROSSFADE_CHOICES = [0, 3, 6, 9, 12] as const;
@@ -163,7 +169,7 @@ interface PlayerState extends Settings {
 const SETTINGS_KEY = 'bitchord:player';
 const DEFAULT_SETTINGS: Settings = {
   shuffle: false,
-  repeat: 'off',
+  repeat: 'all',
   autoplay: true,
   volume: 1,
   muted: false,
@@ -178,7 +184,8 @@ const DEFAULT_SETTINGS: Settings = {
 
 function loadSettings(): Settings {
   try {
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
+    const stored = { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
+    return { ...stored, repeat: normalizeRepeat(stored.repeat) };
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -1192,23 +1199,23 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   setRepeat(repeat) {
+    const target = normalizeRepeat(repeat);
     const r = remote();
     if (r) {
       // A phone is playing: it only takes "next mode", so step round to the one asked for.
-      const order: RepeatMode[] = ['off', 'all', 'one'];
-      const steps = (order.indexOf(repeat) - order.indexOf(get().repeat) + 3) % 3;
-      for (let i = 0; i < steps; i++) r.cycleRepeat();
+      const current = normalizeRepeat(get().repeat);
+      if (current === target) return;
+      r.cycleRepeat();
       return;
     }
-    set({ repeat });
+    set({ repeat: target });
     saveSettings(get());
-    if (repeat === 'off') void refillAutoplay(true);
   },
 
   cycleRepeat() {
     const r = remote();
     if (r) return r.cycleRepeat();
-    const repeat: RepeatMode = { off: 'all', all: 'one', one: 'off' }[get().repeat] as RepeatMode;
+    const repeat: RepeatMode = normalizeRepeat(get().repeat) === 'one' ? 'all' : 'one';
     get().setRepeat(repeat);
   },
 
@@ -2516,13 +2523,13 @@ export const connectPlayer = {
       error: null,
       volume: view.volume,
       muted: false,
-      repeat: view.repeat,
+      repeat: normalizeRepeat(view.repeat),
       shuffle: view.shuffle,
     });
   },
   /** Puts this computer's own settings back after mirroring a phone. */
   restoreSettings(settings: Pick<Settings, 'volume' | 'muted' | 'repeat' | 'shuffle'>): void {
-    usePlayer.setState(settings);
+    usePlayer.setState({ ...settings, repeat: normalizeRepeat(settings.repeat) });
     applyVolumes();
   },
   play: partyPlayer.play,

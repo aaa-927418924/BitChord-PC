@@ -135,6 +135,42 @@ export interface Release {
   stop?: boolean;
 }
 
+/**
+ * Replay sharing: the sender's own listening aggregates, and the tracks it
+ * removed from history (videoId -> time removed, ms). The receiver keeps this
+ * per peer and merges it into its Replay without ever writing it back into its
+ * own listening bucket, so reconnects and repeated frames stay idempotent.
+ */
+export interface ReplaySyncTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album?: string | null;
+  albumId?: string | null;
+  artistId?: string | null;
+  art?: string | null;
+  ms: number;
+  plays: number;
+  last?: number | null;
+}
+
+export interface ReplaySyncDay {
+  hours: number[];
+  tracks: Record<string, { ms: number; plays: number }>;
+}
+
+export interface ReplaySyncMonth {
+  month: string;
+  tracks: Record<string, ReplaySyncTrack>;
+  days: Record<string, ReplaySyncDay>;
+}
+
+export interface ReplaySync {
+  t: 'replaySync';
+  months: ReplaySyncMonth[];
+  deleted?: Record<string, number>;
+}
+
 export interface DeviceInfo {
   t: 'device';
   name: string;
@@ -204,6 +240,7 @@ export type SessionMessage =
   | Load
   | Control
   | Release
+  | ReplaySync
   | DeviceInfo
   | AddonsRequest
   | Addons

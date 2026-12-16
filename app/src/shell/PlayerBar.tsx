@@ -54,7 +54,9 @@ export function PlayerBar() {
   const statusLoading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
   const { switching } = useVersionSwitching();
   const loading = statusLoading || switching;
-  const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
+  const hasNext = usePlayer(
+    (s) => (s.queue.length > 0 && (s.index + 1 < s.queue.length || s.repeat !== 'off')) || (s.autoplay && s.index >= 0),
+  );
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
   const prevPulse = usePlayer((s) => s.prevPulse);
@@ -254,8 +256,9 @@ export function PlayerBar() {
           {layout === 'full' && (
             <button
               className={toggle}
-              aria-label={repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat all' : 'Repeat'}
-              aria-pressed={repeat !== 'off'}
+              aria-label={repeat === 'one' ? 'Repeat one' : 'Repeat all'}
+              title={repeat === 'one' ? 'Repeat one — click for playlist repeat' : 'Repeat all — click for repeat one'}
+              aria-pressed
               onClick={() => (setRepeatPulse((n) => n + 1), cycleRepeat())}
             >
               {repeat === 'one' ? <RepeatOneIcon size={28} pulse={repeatPulse} /> : <RepeatIcon size={28} pulse={repeatPulse} />}

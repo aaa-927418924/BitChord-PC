@@ -388,7 +388,7 @@ describe('useDesktopPlaybackSync', () => {
       playing: false,
       hasNext: false,
       shuffle: false,
-      repeat: 'off',
+      repeat: 'all',
     });
 
     await act(async () => {

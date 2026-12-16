@@ -3,6 +3,7 @@ import {
   addListeningSample,
   emptyListeningData,
   pruneListeningData,
+  removeTrackFromListening,
   type ListeningData,
 } from '@/lib/replay';
 import { getAudio, usePlayer } from '@/state/player';
@@ -17,8 +18,10 @@ let lastSaveAt = 0;
 let dirty = false;
 let session: { id: string; playedSec: number; counted: boolean; thresholdSec: number } | null = null;
 
-/** Bumped whenever the local stats are written out, so an open Replay page refreshes. */
+/** Bumped whenever Replay inputs change (local writes or a peer's sync), so an open Replay page refreshes. */
 export const useListeningRevision = create<{ revision: number }>()(() => ({ revision: 0 }));
+/** Bumped only when this device's own listening data changes, so Connect sends a fresh snapshot. */
+export const useLocalListeningRevision = create<{ revision: number }>()(() => ({ revision: 0 }));
 
 export function loadListeningData(): ListeningData {
   if (data) return data;
@@ -45,6 +48,7 @@ export function saveListeningData(force = false): void {
       dirty = false;
       lastSaveAt = now;
       useListeningRevision.setState((s) => ({ revision: s.revision + 1 }));
+      useLocalListeningRevision.setState((s) => ({ revision: s.revision + 1 }));
       return;
     } catch {
       // Full storage: drop the oldest month and try again; never keep throwing.
@@ -98,6 +102,25 @@ function tick(): void {
   saveListeningData(false);
 }
 
+/** Marks the in-memory local data dirty after a mutation and writes it out now. */
+export function commitListeningData(): void {
+  if (!data) return;
+  dirty = true;
+  saveListeningData(true);
+}
+
+/**
+ * Deletes a track from this device's Replay and records a tombstone so the
+ * same play disappears from connected devices' Replay too.
+ */
+export function removeTrackFromReplay(trackId: string): void {
+  if (!trackId) return;
+  const store = loadListeningData();
+  if (!removeTrackFromListening(store, trackId)) return;
+  dirty = true;
+  saveListeningData(true);
+}
+
 /** Samples listening time once a second while this page runs (mounted from AppShell). */
 export function startListeningStats(): () => void {
   loadListeningData();
@@ -126,4 +149,5 @@ export function resetListeningStatsForTests(): void {
   dirty = false;
   session = null;
   useListeningRevision.setState({ revision: 0 });
+  useLocalListeningRevision.setState({ revision: 0 });
 }

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   addListeningSample,
+  applyTombstones,
+  combineListeningData,
   emptyListeningData,
   formatPeakHour,
   peakHourIndex,
   primaryArtistName,
   pruneListeningData,
+  removeTrackFromListening,
   summarizeListening,
   weekStart,
 } from './replay';
@@ -83,6 +86,68 @@ describe('Replay listening statistics', () => {
     expect(months).toHaveLength(24);
     expect(months[0]).toBe('2024-07');
     expect(months.at(-1)).toBe('2026-06');
+  });
+
+  it('removes a track from every month and records a tombstone; a later play clears it', () => {
+    const data = emptyListeningData();
+    const at = new Date(2026, 0, 10, 21, 0, 0);
+    addListeningSample(data, 'v1', meta('Gone', 'Artist A', 'Album A'), 120_000, true, at);
+    addListeningSample(data, 'v2', meta('Kept', 'Artist B', 'Album B'), 60_000, true, at);
+    expect(removeTrackFromListening(data, 'v1', 1234)).toBe(true);
+    expect(summarizeListening(data, 'allTime', new Date(2026, 1, 1)).songs.map((s) => s.id)).toEqual(['v2']);
+    expect(data.deleted?.v1).toBe(1234);
+    const month = data.months['2026-01'];
+    expect(month?.days['2026-01-10']?.tracks.v1).toBeUndefined();
+    expect(month?.days['2026-01-10']?.hours[21]).toBe(180_000);
+    // Playing it again starts fresh metadata and drops the tombstone.
+    addListeningSample(data, 'v1', meta('Gone', 'Artist A', 'Album A'), 30_000, true, new Date(2026, 1, 2, 8, 0, 0));
+    expect(data.deleted?.v1).toBeUndefined();
+    const after = summarizeListening(data, 'allTime', new Date(2026, 2, 1));
+    expect(after.songs.map((s) => s.id)).toEqual(['v2', 'v1']);
+  });
+
+  it('combines snapshots from two devices without double counting', () => {
+    const pc = emptyListeningData();
+    const phone = emptyListeningData();
+    const at = new Date(2026, 0, 10, 21, 0, 0);
+    addListeningSample(pc, 'pc-song', meta('PC Song', 'Artist A', 'Album A'), 120_000, true, at);
+    addListeningSample(phone, 'phone-song', meta('Phone Song', 'Artist B', 'Album B'), 60_000, true, at);
+    addListeningSample(phone, 'shared', meta('Shared', 'Artist C', 'Album C'), 180_000, true, at);
+    addListeningSample(pc, 'shared', meta('Shared', 'Artist C', 'Album C'), 60_000, true, at);
+
+    const combined = combineListeningData(pc, [phone]);
+    const summary = summarizeListening(combined, 'allTime', new Date(2026, 1, 1));
+    expect(summary.minutes).toBe(7);
+    expect(summary.totalPlays).toBe(4);
+    expect(summary.songs.find((s) => s.id === 'shared')?.ms).toBe(240_000);
+    expect(summary.songs.find((s) => s.id === 'shared')?.plays).toBe(2);
+    // Combining the same snapshots again is idempotent.
+    const again = summarizeListening(combineListeningData(pc, [phone]), 'allTime', new Date(2026, 1, 1));
+    expect(again.totalMs).toBe(summary.totalMs);
+    expect(again.totalPlays).toBe(summary.totalPlays);
+  });
+
+  it('applies a peer tombstone locally and hides peer plays unless a newer play exists', () => {
+    const pc = emptyListeningData();
+    const phone = emptyListeningData();
+    const old = new Date(2026, 0, 10, 21, 0, 0);
+    addListeningSample(pc, 'v1', meta('Old Song', 'Artist A'), 120_000, true, old);
+    addListeningSample(phone, 'v1', meta('Old Song', 'Artist A'), 120_000, true, old);
+    addListeningSample(phone, 'v2', meta('Phone Song', 'Artist B'), 60_000, true, old);
+
+    expect(applyTombstones(pc, { v1: Date.now() })).toBe(true);
+    expect(pc.deleted?.v1).toBeGreaterThan(0);
+    expect(summarizeListening(pc, 'allTime', new Date(2026, 1, 1)).songs.map((s) => s.id)).toEqual([]);
+    const combined = summarizeListening(combineListeningData(pc, [phone]), 'allTime', new Date(2026, 1, 1));
+    expect(combined.songs.map((s) => s.id)).toEqual(['v2']);
+    // A second application changes nothing, so the sync cannot ping-pong.
+    expect(applyTombstones(pc, { v1: pc.deleted?.v1 ?? 0 })).toBe(false);
+
+    // A play newer than the tombstone survives on the peer's side.
+    const newerPhone = emptyListeningData();
+    addListeningSample(newerPhone, 'v1', meta('Old Song', 'Artist A'), 30_000, true, new Date(Date.now() + 60_000));
+    const resurrected = summarizeListening(combineListeningData(pc, [newerPhone]), 'allTime', new Date(Date.now() + 120_000));
+    expect(resurrected.songs.map((s) => s.id)).toEqual(['v1']);
   });
 
   it('handles empty data, primary artists, peak hours and formatting', () => {

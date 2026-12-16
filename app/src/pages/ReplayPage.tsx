@@ -18,7 +18,8 @@ import {
   type ReplayRanked,
   type ReplaySummary,
 } from '@/lib/replay';
-import { loadListeningData, useListeningRevision } from '@/state/listeningStats';
+import { combinedListeningData } from '@/state/replaySync';
+import { useListeningRevision } from '@/state/listeningStats';
 import { usePlayer } from '@/state/player';
 import { copyText } from '@/state/toast';
 
@@ -458,16 +459,14 @@ function StoryOverlay({
   );
 }
 
-/** Replay: local listening stats, cards, charts and stories (the PC counterpart of the Apple app's Replay). */
+/** Replay: listening stats from this device and synced BitChord peers, cards, charts and stories. */
 export default function ReplayPage() {
   const navigate = useNavigate();
   const revision = useListeningRevision((s) => s.revision);
   const [period, setPeriod] = useState<ReplayPeriod>('thisYear');
   const [story, setStory] = useState<StoryPage | null>(null);
-  const summary = useMemo(() => summarizeListening(loadListeningData(), period), [period, revision]);
+  const summary = useMemo(() => summarizeListening(combinedListeningData(), period), [period, revision]);
   const topSong = summary.songs[0] ?? null;
-  const tint = useArtworkColor(topSong?.art ?? null);
-  const glow = tint?.background ?? '#322a4d';
   const since = memberSince(summary.since);
   const cards = replayCards(summary);
 
@@ -512,25 +511,7 @@ export default function ReplayPage() {
   };
 
   return (
-    <div
-      className="relative isolate min-h-full overflow-hidden pb-16 text-white"
-      style={{
-        background: `linear-gradient(180deg, color-mix(in srgb, ${glow} 78%, #0b0b10) 0%, #0c0b11 46%, #08080b 100%)`,
-      }}
-    >
-      {topSong?.art && (
-        <>
-          <img
-            src={sizedArtwork(topSong.art, 1200)}
-            alt=""
-            referrerPolicy="no-referrer"
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 -z-1 h-[540px] w-full scale-110 object-cover opacity-30 blur-3xl"
-          />
-          <div className="pointer-events-none absolute inset-x-0 top-0 -z-1 h-[540px] bg-[linear-gradient(180deg,rgb(0_0_0/0.05),rgb(12_11_17/0.62)_55%,#0c0b11)]" />
-        </>
-      )}
-
+    <div className="relative min-h-full pb-16 text-white">
       <div className="mx-auto max-w-[1120px] px-(--body-gutter) pt-8">
         <header className="flex flex-wrap items-end gap-x-6 gap-y-4">
           <div className="min-w-0 flex-1">
@@ -570,7 +551,7 @@ export default function ReplayPage() {
                 ? 'Nothing from this week yet. Play a few songs and it will fill in.'
                 : period === 'thisMonth'
                   ? 'There isn’t much from this month yet. Play a few songs and it will fill in.'
-                  : 'Play a few songs and this page will fill in with minutes, top tracks and artists — counted on this device.'}
+                  : 'Play a few songs and this page will fill in with minutes, top tracks and artists — counted on this device and connected BitChord devices.'}
             </p>
           </section>
         ) : (

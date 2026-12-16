@@ -89,6 +89,7 @@ import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
 import { openSongInfo } from '@/shell/SongInfoDialog';
 import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
+import { removeTrackFromReplay } from '@/state/listeningStats';
 import { copyText, toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 
@@ -645,7 +646,11 @@ function TrackMenuItems({
   const isAddonTrack = isAddonKey(track.videoId);
   const removal = !nowPlaying && signedIn && !isAddonTrack ? (track.removal ?? null) : null;
   const historyToken =
-    !nowPlaying && signedIn && !isAddonTrack && (track.historyToken ?? null) && (!source || source.type === 'library')
+    !nowPlaying &&
+    signedIn &&
+    !isAddonTrack &&
+    (track.historyToken ?? null) &&
+    (source?.type === 'library' || source?.type === 'home')
       ? track.historyToken!
       : null;
   const showPlaylistGroup = (signedIn && !isAddonTrack) || !!removal;
@@ -727,8 +732,11 @@ function TrackMenuItems({
           icon={<HistoryIcon size={17} />}
           onSelect={() => {
             onClose();
-            removeFromHistory.mutate({ token: historyToken }, {
-              onSuccess: () => toast('Removed from history'),
+            removeFromHistory.mutate({ token: historyToken, trackId: track.videoId }, {
+              onSuccess: () => {
+                removeTrackFromReplay(track.videoId);
+                toast('Removed from history');
+              },
               onError: () => toast('Couldn’t remove it from history'),
             });
           }}

@@ -25,7 +25,9 @@ import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { trackLog } from '@/playback/trackLog';
-import { connectPlayer, getAudio, getPlayhead, setRemoteHooks, usePlayer } from '@/state/player';
+import { connectPlayer, getAudio, getPlayhead, normalizeRepeat, setRemoteHooks, usePlayer } from '@/state/player';
+import { replaySyncMessage, receiveReplaySync } from '@/state/replaySync';
+import { useLocalListeningRevision } from '@/state/listeningStats';
 import { toast } from '@/state/toast';
 
 /**
@@ -255,7 +257,7 @@ function onLoad(from: string, load: Load) {
     localSettings = null;
   }
   servingFor = from;
-  if (load.repeat) usePlayer.setState({ repeat: load.repeat });
+  if (load.repeat) usePlayer.setState({ repeat: normalizeRepeat(load.repeat) });
   void connectPlayer
     .load(tracks.map(toTrack), index, load.positionMs / 1000, load.playing, PHONE_SOURCE(device?.name ?? 'your phone'))
     .then(() => publish(true));
@@ -292,7 +294,7 @@ function onControl(message: Control) {
       if (message.volume !== undefined) player.setVolume(message.volume);
       break;
     case 'repeat':
-      if (message.repeat) usePlayer.setState({ repeat: message.repeat });
+      if (message.repeat) usePlayer.setState({ repeat: normalizeRepeat(message.repeat) });
       break;
     case 'autoplay':
       if (message.autoplay !== undefined && message.autoplay !== player.autoplay) player.setAutoplay(message.autoplay);
@@ -419,6 +421,21 @@ export const hasAddon = (url: string) => !!duplicateOf(url);
 
 // ---- Start --------------------------------------------------------------------------------------
 
+/** Devices already sent this session's Replay snapshot. */
+const replaySentTo = new Set<string>();
+
+function sendReplayToNewPeers(snapshot: ConnectSnapshot) {
+  const connectedIds = new Set(snapshot.devices.filter((d) => d.connected).map((d) => d.id));
+  for (const id of replaySentTo) if (!connectedIds.has(id)) replaySentTo.delete(id);
+  for (const id of connectedIds) {
+    if (replaySentTo.has(id)) continue;
+    replaySentTo.add(id);
+    void send(id, replaySyncMessage()).then((sent) => {
+      if (!sent) replaySentTo.delete(id);
+    });
+  }
+}
+
 function onEvent(event: ConnectEvent) {
   if (event.kind === 'snapshot') {
     const remote = useConnect.getState().remote;
@@ -428,6 +445,7 @@ function onEvent(event: ConnectEvent) {
     if (!stillThere) leaveRemote(false);
     useConnect.setState({ snapshot: event.snapshot });
     if (servingFor && !event.snapshot.devices.some((d) => d.id === servingFor && d.connected)) servingFor = null;
+    sendReplayToNewPeers(event.snapshot);
     return;
   }
   const { from, message } = event;
@@ -455,6 +473,9 @@ function onEvent(event: ConnectEvent) {
         servingFor = null;
         connectPlayer.pause();
       }
+      return;
+    case 'replaySync':
+      receiveReplaySync(from, message);
       return;
     case 'lyrics':
       lyricsWaiting.get(message.id)?.(message);
@@ -536,7 +557,12 @@ function askPhoneForLyrics(track: LyricsTrack): Promise<LyricsResult | null | un
 export function startConnect(): () => void {
   const api = desktop?.connect;
   if (!api) return () => {};
-  void api.snapshot().then((snapshot) => snapshot && useConnect.setState({ snapshot }));
+  replaySentTo.clear();
+  void api.snapshot().then((snapshot) => {
+    if (!snapshot) return;
+    useConnect.setState({ snapshot });
+    sendReplayToNewPeers(snapshot);
+  });
   const off = api.onEvent(onEvent);
   // A star tapped here repaints the phone's at once.
   const offLike = onLocalLike((id, liked) => {
@@ -552,6 +578,20 @@ export function startConnect(): () => void {
     if (s.autoplay !== before.autoplay) {
       for (const peer of connected()) void send(peer.id, { t: 'control', action: 'autoplay', autoplay: s.autoplay });
     }
+  });
+  // Local listening changes (samples saved or a history removal) go out as a
+  // fresh snapshot, coalesced so a burst produces one frame.
+  let replayTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleReplaySync = () => {
+    if (replayTimer) return;
+    replayTimer = setTimeout(() => {
+      replayTimer = null;
+      const snapshot = replaySyncMessage();
+      for (const peer of connected()) void send(peer.id, snapshot);
+    }, 1500);
+  };
+  const unsubscribeReplay = useLocalListeningRevision.subscribe((s, before) => {
+    if (s.revision !== before.revision) scheduleReplaySync();
   });
   const phone = () => deviceOf(useConnect.getState().remote);
   setRemoteHooks({
@@ -581,7 +621,7 @@ export function startConnect(): () => void {
       control('volume', { volume });
     },
     cycleRepeat() {
-      const repeat = ({ off: 'all', all: 'one', one: 'off' } as const)[usePlayer.getState().repeat];
+      const repeat = normalizeRepeat(usePlayer.getState().repeat) === 'one' ? 'all' : 'one';
       usePlayer.setState({ repeat });
       control('repeat', { repeat });
     },
@@ -608,6 +648,9 @@ export function startConnect(): () => void {
     setPeerLyrics(null);
     clearInterval(timer);
     unsubscribe();
+    unsubscribeReplay();
+    if (replayTimer) clearTimeout(replayTimer);
+    replaySentTo.clear();
     setRemoteHooks(null);
   };
 }

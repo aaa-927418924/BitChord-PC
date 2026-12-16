@@ -34,6 +34,8 @@ export interface MusicItem {
   wide: boolean;
   durationSec: number | null;
   explicit: boolean;
+  /** The row's "Remove from history" token, when it came from listening history. */
+  historyToken?: string | null;
 }
 
 /** How a shelf lays out (report §2 shelf types). */

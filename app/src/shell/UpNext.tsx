@@ -308,7 +308,6 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const inParty = useParty((s) => !!s.code);
   const partyAutoplay = useParty((s) => s.playback.autoplayEnabled);
   const autoplay = inParty ? partyAutoplay : localAutoplay;
-  const repeat = usePlayer((s) => s.repeat);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const automix = usePlayer((s) => s.automix);
   const exclusiveActive = usePlayer((s) => Boolean(s.exclusiveState?.active));
@@ -390,11 +389,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
       {upcoming.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-20 text-center type-callout text-secondary">
           <p className="type-callout-emphasized">Nothing in Up Next</p>
-          <p>
-            {autoplay && repeat === 'off' && index >= 0
-              ? 'AutoPlay is finding similar music.'
-              : 'Songs you play next appear here.'}
-          </p>
+          <p>Songs you play next appear here.</p>
         </div>
       ) : (
         <QueueScrollContainer sidePanel={sidePanel}>

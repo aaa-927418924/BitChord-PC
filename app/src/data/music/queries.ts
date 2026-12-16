@@ -293,8 +293,11 @@ export function useRemoveFromPlaylist() {
 /** "Remove from history": History is fetched again once YouTube has it. */
 export function useRemoveFromHistory() {
   return useMutation({
-    mutationFn: ({ token }: { token: string }) => removeFromHistory(token),
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['music', 'library'] }),
+    mutationFn: ({ token }: { token: string; trackId?: string }) => removeFromHistory(token),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library'] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'home'] });
+    },
   });
 }
 

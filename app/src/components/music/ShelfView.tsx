@@ -153,6 +153,7 @@ export const trackItem = (track: Track): MusicItem => ({
   wide: false,
   durationSec: track.durationSec,
   explicit: track.explicit,
+  historyToken: track.historyToken ?? null,
 });
 
 /**
@@ -176,7 +177,7 @@ export function TrackShelf({
       <ShelfScroller key={tracks.length} kind="tracks">
         {tracks.map((track, i) => (
           <li key={track.videoId}>
-            <TrackLockup item={trackItem(track)} onPlay={() => playList(tracks, i, { source })} />
+            <TrackLockup item={trackItem(track)} onPlay={() => playList(tracks, i, { source })} source={source} />
           </li>
         ))}
       </ShelfScroller>

@@ -123,7 +123,8 @@ export default function ConnectSettingsPage() {
         )}
         <p className={settingsUi.footer}>
           A paired phone reconnects by itself, after a restart or a new IP address. Its address is looked up again each time: by
-          name on the network, where it was last, and as the gateway when this computer is on its hotspot or USB tether.
+          name on the network, where it was last, and as the gateway when this computer is on its hotspot or USB tether. Replay
+          listening stats are merged with paired phones on this network.
         </p>
       </div>
     </div>
