@@ -43,6 +43,7 @@ vi.mock('./softwareUpdate', () => ({
 }));
 
 import { useHiddenPlaylists } from '@/state/hiddenPlaylists';
+import { usePlaylistOrder } from '@/state/playlistOrder';
 import { useToast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 import { Sidebar } from './Sidebar';
@@ -68,6 +69,7 @@ beforeEach(() => {
   mockPlaylists = [];
   mockSpotifyPlaylists = [];
   useHiddenPlaylists.setState({ hidden: [] });
+  usePlaylistOrder.setState({ order: {} });
   useToast.setState({ current: null });
   useUi.setState({ sidebarWidth: 260, sidePanelWidth: 300, drawerOpen: false });
   Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true, writable: true });
@@ -100,6 +102,12 @@ function linkFor(title: string): HTMLAnchorElement | undefined {
   );
 }
 
+function playlistTitles(): string[] {
+  return Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href^="/playlist/"]')).map(
+    (a) => a.querySelector('span.min-w-0')?.textContent ?? '',
+  );
+}
+
 describe('Sidebar playlist customization', () => {
   it('shows a playlist cover when available and falls back to the note icon when not', () => {
     mockPlaylists = [
@@ -120,7 +128,7 @@ describe('Sidebar playlist customization', () => {
     expect(withoutCover!.querySelector('svg')).not.toBeNull();
   });
 
-  it('hides a playlist from the sidebar and can undo or manage hidden playlists', () => {
+  it('hides a playlist from the sidebar without showing a Hidden Playlists row, and undo restores it', () => {
     mockPlaylists = [
       playlist('VLPL1', 'With Cover', 'https://lh3.googleusercontent.com/cover=w60-h60'),
       playlist('VLPL2', 'No Cover', null),
@@ -134,7 +142,7 @@ describe('Sidebar playlist customization', () => {
     expect(useHiddenPlaylists.getState().hidden).toEqual(['youtube:VLPL1']);
     expect(linkFor('With Cover')).toBeUndefined();
     expect(linkFor('No Cover')).toBeTruthy();
-    expect(linkFor('Hidden Playlists')?.getAttribute('href')).toBe('/library/playlists?hidden=1');
+    expect(host.textContent).not.toContain('Hidden Playlists');
     expect(useToast.getState().current?.action?.label).toBe('Undo');
 
     act(() => useToast.getState().current?.action?.run());
@@ -156,7 +164,75 @@ describe('Sidebar playlist customization', () => {
     act(() => hide!.click());
     expect(useHiddenPlaylists.getState().hidden).toEqual(['spotify:sp1']);
     expect(linkFor('Spotify Cover')).toBeUndefined();
-    expect(linkFor('Hidden Playlists')?.getAttribute('href')).toBe('/spotify?hidden=1');
+    expect(host.textContent).not.toContain('Hidden Playlists');
+  });
+
+  it('applies the saved custom playlist order in the sidebar', () => {
+    mockPlaylists = [
+      playlist('VLPL1', 'Alpha'),
+      playlist('VLPL2', 'Beta'),
+      playlist('VLPL3', 'Gamma'),
+    ];
+    usePlaylistOrder.setState({ order: { youtube: ['VLPL3', 'VLPL1'] } });
+    renderSidebar();
+    expect(playlistTitles()).toEqual(['Gamma', 'Alpha', 'Beta']);
+    // Hidden playlists stay out of the ordered list too.
+    useHiddenPlaylists.setState({ hidden: ['youtube:VLPL1'] });
+    act(() => root.render(
+      <MemoryRouter initialEntries={['/home']}>
+        <Sidebar />
+      </MemoryRouter>,
+    ));
+    expect(playlistTitles()).toEqual(['Gamma', 'Beta']);
+  });
+
+  it('reorders playlists by dragging a row and persists the new order', () => {
+    mockPlaylists = [playlist('VLPL1', 'Alpha'), playlist('VLPL2', 'Beta')];
+    renderSidebar();
+    expect(playlistTitles()).toEqual(['Alpha', 'Beta']);
+
+    const dataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      data: {} as Record<string, string>,
+      setData(type: string, value: string) {
+        this.data[type] = value;
+      },
+      getData(type: string) {
+        return this.data[type] ?? '';
+      },
+    };
+    const dragEvent = (type: string, clientY: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperties(event, {
+        clientX: { value: 100 },
+        clientY: { value: clientY },
+        dataTransfer: { value: dataTransfer },
+      });
+      return event;
+    };
+    const rowFor = (title: string) => linkFor(title)!.closest('li') as HTMLLIElement;
+    const rowA = rowFor('Alpha');
+    rowA.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 136, left: 0, right: 220, width: 220, height: 36, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+    const rowB = rowFor('Beta');
+    rowB.getBoundingClientRect = () =>
+      ({ top: 136, bottom: 172, left: 0, right: 220, width: 220, height: 36, x: 0, y: 136, toJSON: () => ({}) }) as DOMRect;
+
+    act(() => {
+      rowB.dispatchEvent(dragEvent('dragstart', 150));
+    });
+    act(() => {
+      rowA.dispatchEvent(dragEvent('dragover', 105));
+    });
+    expect(rowA.querySelector('span.inset-x-2')).not.toBeNull();
+    act(() => {
+      rowA.dispatchEvent(dragEvent('drop', 105));
+    });
+
+    expect(usePlaylistOrder.getState().order.youtube).toEqual(['VLPL2', 'VLPL1']);
+    expect(JSON.parse(localStorage.getItem('bitchord:playlist-order')!)).toEqual({ youtube: ['VLPL2', 'VLPL1'] });
+    expect(playlistTitles()).toEqual(['Beta', 'Alpha']);
   });
 
   it('renders a keyboard-accessible sidebar resize handle that updates and persists width', () => {

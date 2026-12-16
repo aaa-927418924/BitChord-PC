@@ -1,5 +1,5 @@
-import { ArrowUpRight, CircleArrowDown, EyeOff, ListMusic, Settings } from 'lucide-react';
-import type { CSSProperties, MouseEvent } from 'react';
+import { ArrowUpRight, CircleArrowDown, EyeOff, GripVertical, ListMusic, Settings } from 'lucide-react';
+import type { CSSProperties, LiHTMLAttributes, MouseEvent } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
 import { useLocation, useNavigate } from 'react-router';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
@@ -35,6 +35,11 @@ import {
   type PlaylistSource,
 } from '@/state/hiddenPlaylists';
 import { usePlayer } from '@/state/player';
+import {
+  applyPlaylistOrder,
+  movePlaylist,
+  usePlaylistOrder,
+} from '@/state/playlistOrder';
 import { toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 import {
@@ -46,6 +51,7 @@ import {
 import { useViewportWidth } from '@/lib/useViewport';
 import { AccountButton } from './AccountButton';
 import { ResizeHandle } from './ResizeHandle';
+import { usePlaylistDrag, type PlaylistDropPosition } from './usePlaylistDrag';
 import { openUpdateDialog, useSoftwareUpdate } from './softwareUpdate';
 import {
   getLastNonSettingsHref,
@@ -120,6 +126,7 @@ function SectionNavLink({
       end={end}
       state={{ restoreScroll: true }}
       className={className}
+      draggable={false}
       onClick={(e: MouseEvent<HTMLAnchorElement>) => {
         if (sameHref) {
           e.preventDefault();
@@ -179,15 +186,89 @@ function hidePlaylistWithUndo(source: PlaylistSource, id: string, title: string)
   });
 }
 
+function PlaylistNavRow({
+  to,
+  title,
+  thumbnail,
+  isCurrent,
+  playing,
+  onNavigate,
+  onHide,
+  dragProps,
+  dragging,
+  dropPosition,
+}: {
+  to: string;
+  title: string;
+  thumbnail: string | null;
+  isCurrent: boolean;
+  playing: boolean;
+  onNavigate: () => void;
+  onHide: () => void;
+  dragProps: LiHTMLAttributes<HTMLLIElement>;
+  dragging: boolean;
+  dropPosition: PlaylistDropPosition | null;
+}) {
+  return (
+    <li className="relative" {...dragProps}>
+      {dropPosition && (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-2 z-20 h-0.5 rounded-full bg-key ${
+            dropPosition === 'before' ? '-top-px' : '-bottom-px'
+          }`}
+        />
+      )}
+      <div className={`group/playlist relative transition-opacity duration-150 ${dragging ? 'opacity-40' : ''}`}>
+        <SectionNavLink to={to} className={item} onNavigate={onNavigate}>
+          <PlaylistCover thumbnail={thumbnail} />
+          <span className={navLabel}>{title}</span>
+          <span className="ms-auto flex flex-none items-center gap-0.5">
+            {isCurrent && (
+              <PlayingIndicator
+                playing={playing}
+                plate={false}
+                className="shrink-0 [color:var(--artist-icon,var(--keyColor))]"
+              />
+            )}
+            <span
+              className="grid size-6 place-items-center text-tertiary opacity-0 transition-opacity duration-150 group-hover/playlist:opacity-100"
+              title="Drag to reorder"
+              aria-hidden="true"
+            >
+              <GripVertical size={15} strokeWidth={1.8} />
+            </span>
+            <span className="size-6 flex-none" aria-hidden="true" />
+          </span>
+        </SectionNavLink>
+        <button
+          type="button"
+          className={hideButton}
+          aria-label={`Hide ${title}`}
+          title="Hide playlist"
+          onClick={onHide}
+        >
+          <EyeOff size={15} strokeWidth={1.9} />
+        </button>
+      </div>
+    </li>
+  );
+}
+
 /** Library and Playlists (report §1), once YouTube requests are made as the user. */
 function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
   const playlists = useLibraryPlaylists();
   const hidden = useHiddenPlaylists((s) => s.hidden);
+  const savedOrder = usePlaylistOrder((s) => s.order);
+  const setPlaylistOrder = usePlaylistOrder((s) => s.setOrder);
   const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
-  const allPlaylists = playlists.data ?? [];
-  const visiblePlaylists = allPlaylists.filter((playlist) => !isPlaylistHidden(hidden, 'youtube', playlist.id));
-  const hiddenCount = allPlaylists.filter((playlist) => isPlaylistHidden(hidden, 'youtube', playlist.id)).length;
+  const orderedPlaylists = applyPlaylistOrder(playlists.data ?? [], savedOrder.youtube);
+  const visiblePlaylists = orderedPlaylists.filter((playlist) => !isPlaylistHidden(hidden, 'youtube', playlist.id));
+  const drag = usePlaylistDrag((draggedId, targetId, position) => {
+    const next = movePlaylist(orderedPlaylists, draggedId, targetId, position);
+    setPlaylistOrder('youtube', next.map((playlist) => playlist.id));
+  });
   return (
     <>
       <h2 className={sectionHeader}>Library</h2>
@@ -200,49 +281,21 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
             <span className={navLabel}>{LIBRARY_SECTIONS.playlists.title}</span>
           </SectionNavLink>
         </li>
-        {visiblePlaylists.map((playlist) => {
-          const isCurrent = isQueueSourceCurrent(activeSource, 'playlist', playlist.id);
-          return (
-            <li key={playlist.id}>
-              <div className="group/playlist relative">
-                <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item} onNavigate={onNavigate}>
-                  <PlaylistCover thumbnail={playlist.thumbnail} />
-                  <span className={navLabel}>{playlist.title}</span>
-                  {isCurrent && (
-                    <PlayingIndicator
-                      playing={playing}
-                      plate={false}
-                      className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
-                    />
-                  )}
-                  <span className="size-6 flex-none" aria-hidden="true" />
-                </SectionNavLink>
-                <button
-                  type="button"
-                  className={hideButton}
-                  aria-label={`Hide ${playlist.title}`}
-                  title="Hide playlist"
-                  onClick={() => hidePlaylistWithUndo('youtube', playlist.id, playlist.title)}
-                >
-                  <EyeOff size={15} strokeWidth={1.9} />
-                </button>
-              </div>
-            </li>
-          );
-        })}
-        {hiddenCount > 0 && (
-          <li>
-            <SectionNavLink to="/library/playlists?hidden=1" className={item} onNavigate={onNavigate}>
-              <span className={icon}>
-                <EyeOff size={18} strokeWidth={1.8} />
-              </span>
-              <span className={navLabel}>Hidden Playlists</span>
-              <span className="ml-auto rounded-[10px] bg-quaternary px-1.5 type-subhead-emphasized text-secondary">
-                {hiddenCount}
-              </span>
-            </SectionNavLink>
-          </li>
-        )}
+        {visiblePlaylists.map((playlist) => (
+          <PlaylistNavRow
+            key={playlist.id}
+            to={hrefFor(playlist) ?? '/library/playlists'}
+            title={playlist.title}
+            thumbnail={playlist.thumbnail}
+            isCurrent={isQueueSourceCurrent(activeSource, 'playlist', playlist.id)}
+            playing={playing}
+            onNavigate={onNavigate}
+            onHide={() => hidePlaylistWithUndo('youtube', playlist.id, playlist.title)}
+            dragProps={drag.dragProps(playlist.id)}
+            dragging={drag.draggingId === playlist.id}
+            dropPosition={drag.dropTarget?.id === playlist.id ? drag.dropTarget.position : null}
+          />
+        ))}
       </ul>
     </>
   );
@@ -252,11 +305,16 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
 function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
   const playlists = useSpotifyPlaylists();
   const hidden = useHiddenPlaylists((s) => s.hidden);
+  const savedOrder = usePlaylistOrder((s) => s.order);
+  const setPlaylistOrder = usePlaylistOrder((s) => s.setOrder);
   const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
-  const allPlaylists = playlists.data ?? [];
-  const visiblePlaylists = allPlaylists.filter((playlist) => !isPlaylistHidden(hidden, 'spotify', playlist.id));
-  const hiddenCount = allPlaylists.filter((playlist) => isPlaylistHidden(hidden, 'spotify', playlist.id)).length;
+  const orderedPlaylists = applyPlaylistOrder(playlists.data ?? [], savedOrder.spotify);
+  const visiblePlaylists = orderedPlaylists.filter((playlist) => !isPlaylistHidden(hidden, 'spotify', playlist.id));
+  const drag = usePlaylistDrag((draggedId, targetId, position) => {
+    const next = movePlaylist(orderedPlaylists, draggedId, targetId, position);
+    setPlaylistOrder('spotify', next.map((playlist) => playlist.id));
+  });
   return (
     <>
       <h2 className={sectionHeader}>Spotify</h2>
@@ -267,49 +325,21 @@ function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
             <span className={navLabel}>All Spotify Playlists</span>
           </SectionNavLink>
         </li>
-        {visiblePlaylists.map((playlist) => {
-          const isCurrent = isQueueSourceCurrent(activeSource, 'spotify-playlist', playlist.id);
-          return (
-            <li key={playlist.id}>
-              <div className="group/playlist relative">
-                <SectionNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onNavigate={onNavigate}>
-                  <PlaylistCover thumbnail={playlist.imageUrl} />
-                  <span className={navLabel}>{playlist.name}</span>
-                  {isCurrent && (
-                    <PlayingIndicator
-                      playing={playing}
-                      plate={false}
-                      className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
-                    />
-                  )}
-                  <span className="size-6 flex-none" aria-hidden="true" />
-                </SectionNavLink>
-                <button
-                  type="button"
-                  className={hideButton}
-                  aria-label={`Hide ${playlist.name}`}
-                  title="Hide playlist"
-                  onClick={() => hidePlaylistWithUndo('spotify', playlist.id, playlist.name)}
-                >
-                  <EyeOff size={15} strokeWidth={1.9} />
-                </button>
-              </div>
-            </li>
-          );
-        })}
-        {hiddenCount > 0 && (
-          <li>
-            <SectionNavLink to="/spotify?hidden=1" className={item} onNavigate={onNavigate}>
-              <span className={icon}>
-                <EyeOff size={18} strokeWidth={1.8} />
-              </span>
-              <span className={navLabel}>Hidden Playlists</span>
-              <span className="ml-auto rounded-[10px] bg-quaternary px-1.5 type-subhead-emphasized text-secondary">
-                {hiddenCount}
-              </span>
-            </SectionNavLink>
-          </li>
-        )}
+        {visiblePlaylists.map((playlist) => (
+          <PlaylistNavRow
+            key={playlist.id}
+            to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`}
+            title={playlist.name}
+            thumbnail={playlist.imageUrl}
+            isCurrent={isQueueSourceCurrent(activeSource, 'spotify-playlist', playlist.id)}
+            playing={playing}
+            onNavigate={onNavigate}
+            onHide={() => hidePlaylistWithUndo('spotify', playlist.id, playlist.name)}
+            dragProps={drag.dragProps(playlist.id)}
+            dragging={drag.draggingId === playlist.id}
+            dropPosition={drag.dropTarget?.id === playlist.id ? drag.dropTarget.position : null}
+          />
+        ))}
       </ul>
     </>
   );
