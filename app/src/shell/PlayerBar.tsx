@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from 'react';
+﻿import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   BackwardIcon,
   ForwardIcon,
@@ -71,6 +71,30 @@ export function PlayerBar() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const volumeHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealRafRef = useRef<number>(0);
+  // The pill sits between the sidebar and (when docked) the side panel. Measure
+  // the space it actually gets so its controls never spill over the panel.
+  const barRef = useRef<HTMLDivElement>(null);
+  const [barWidth, setBarWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const measure = () => setBarWidth(el.clientWidth);
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+  // px-5 on the bar leaves 20px each side; the pill fills the rest up to 668px.
+  const pillSpace = Math.max(0, barWidth - 40);
+  const layout: 'full' | 'compact' | 'mini' = pillSpace >= 460 ? 'full' : pillSpace >= 250 ? 'compact' : 'mini';
+  // The volume slider only exists in full/compact pills; don't leave its fade state on when it goes away.
+  useEffect(() => {
+    if (layout === 'mini') setVolumeOpen(false);
+  }, [layout]);
 
   useEffect(() => {
     if (!volumeRevealToken) return;
@@ -142,9 +166,11 @@ export function PlayerBar() {
   }, [fullScreenPhase]);
 
   return (
-    // The side panel overlays the page; shift the pill left via transform on wide screens.
+    // From 640px up the side panel reserves its own column and the pill centres in the remaining
+    // space; below that it overlays, so the pill is hidden while the panel is open.
     <div
-      className="pointer-events-none absolute right-0 bottom-(--player-bottom-offset) left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-1)] flex justify-center px-5 duration-(--duration-panel) ease-panel min-[1280px]:transition-transform min-[1280px]:will-change-transform min-[1280px]:data-[panel-open=true]:-translate-x-[calc(var(--side-panel-width)/2)] max-[1279px]:transition-[padding-inline-end] max-[1279px]:data-[panel-open=true]:pe-[calc(var(--side-panel-width)+20px)] max-sm:hidden"
+      ref={barRef}
+      className="pointer-events-none absolute right-0 bottom-(--player-bottom-offset) left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-1)] flex justify-center px-5 transition-[right,padding-inline-end] duration-(--duration-panel) ease-panel max-[639px]:data-[panel-open=true]:hidden min-[640px]:data-[panel-open=true]:right-(--side-panel-width) max-sm:hidden"
       data-panel-open={sidePanel !== null}
     >
       {/* Untransformed wrapper so FullScreenPlayer always measures the resting pill bounds. */}
@@ -152,7 +178,8 @@ export function PlayerBar() {
         <div
           data-pill-catching={catching || undefined}
           onAnimationEnd={() => setCatching(false)}
-          className={`glass-pill group/pill relative size-full rounded-pill px-4 ${
+          data-layout={layout}
+          className={`glass-pill group/pill relative size-full rounded-pill ${layout === 'mini' ? 'px-3' : 'px-4'} ${
             hidden ? 'pointer-events-none invisible' : 'pointer-events-auto visible'
           } ${hasTrack ? 'cursor-pointer' : ''}`}
           style={{
@@ -179,21 +206,30 @@ export function PlayerBar() {
           }}
         >
           <div
-            className="grid size-full grid-cols-[184px_minmax(180px,427px)_minmax(57px,auto)] items-center"
+            className={
+              layout === 'full'
+                ? 'grid size-full grid-cols-[184px_minmax(180px,427px)_minmax(57px,auto)] items-center'
+                : 'grid size-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1'
+            }
             style={{
               opacity: contentHidden ? 0 : 1,
               transition: contentHidden ? 'opacity 0.08s ease-out' : 'opacity 0.2s ease-out',
             }}
           >
-        <div data-pill-transport className="mr-2 flex items-center justify-between">
-          <button
-            className={toggle}
-            aria-label="Shuffle"
-            aria-pressed={shuffle}
-            onClick={() => (setShufflePulse((n) => n + 1), toggleShuffle())}
-          >
-            <ShuffleIcon size={28} pulse={shufflePulse} />
-          </button>
+        <div
+          data-pill-transport
+          className={layout === 'full' ? 'mr-2 flex items-center justify-between' : 'flex items-center justify-between gap-1'}
+        >
+          {layout === 'full' && (
+            <button
+              className={toggle}
+              aria-label="Shuffle"
+              aria-pressed={shuffle}
+              onClick={() => (setShufflePulse((n) => n + 1), toggleShuffle())}
+            >
+              <ShuffleIcon size={28} pulse={shufflePulse} />
+            </button>
+          )}
           <div className="flex items-center gap-1.5">
             <button
               className={transport}
@@ -215,19 +251,23 @@ export function PlayerBar() {
               <ForwardIcon size={26} pulse={nextPulse} />
             </button>
           </div>
-          <button
-            className={toggle}
-            aria-label={repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat all' : 'Repeat'}
-            aria-pressed={repeat !== 'off'}
-            onClick={() => (setRepeatPulse((n) => n + 1), cycleRepeat())}
-          >
-            {repeat === 'one' ? <RepeatOneIcon size={28} pulse={repeatPulse} /> : <RepeatIcon size={28} pulse={repeatPulse} />}
-          </button>
+          {layout === 'full' && (
+            <button
+              className={toggle}
+              aria-label={repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat all' : 'Repeat'}
+              aria-pressed={repeat !== 'off'}
+              onClick={() => (setRepeatPulse((n) => n + 1), cycleRepeat())}
+            >
+              {repeat === 'one' ? <RepeatOneIcon size={28} pulse={repeatPulse} /> : <RepeatIcon size={28} pulse={repeatPulse} />}
+            </button>
+          )}
         </div>
 
-        <div className="h-full min-w-0 px-4">
-          <Lcd />
-        </div>
+        {layout !== 'mini' && (
+          <div className={`h-full min-w-0 ${layout === 'full' ? 'px-4' : 'px-2'}`}>
+            <Lcd />
+          </div>
+        )}
 
         <div
           className="group/actions relative flex items-center justify-end gap-[9px]"
@@ -251,8 +291,8 @@ export function PlayerBar() {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setVolumeOpen(false);
           }}
         >
-          <FavoriteButton videoId={videoId} className={fadingFavorite} />
-          {track && <TrackMenu track={track} className={fading} placement="above-end" variant="now-playing" />}
+          {layout === 'full' && <FavoriteButton videoId={videoId} className={fadingFavorite} />}
+          {layout === 'full' && track && <TrackMenu track={track} className={fading} placement="above-end" variant="now-playing" />}
           {/* Always here: the panel itself says whether this track has lyrics, and from where. */}
           <button className={fading} aria-label="Lyrics" aria-pressed={sidePanel === 'lyrics'} onClick={() => toggleSidePanel('lyrics')}>
             {sidePanel === 'lyrics' ? <LyricsActiveIcon size={18} /> : <LyricsIcon size={18} />}
@@ -266,18 +306,20 @@ export function PlayerBar() {
             <UpNextIcon size={18} />
           </button>
           {/* BitChord Connect: last before the volume, which must stay last for its slider to sit right. */}
-          <DevicesButton className={fading} />
-          <VolumeControl
-            open={volumeOpen}
-            onOpen={() => {
-              if (volumeHideTimerRef.current) {
-                clearTimeout(volumeHideTimerRef.current);
-                volumeHideTimerRef.current = null;
-              }
-              setVolumeOpen(true);
-            }}
-            className={action}
-          />
+          {layout === 'full' && <DevicesButton className={fading} />}
+          {layout !== 'mini' && (
+            <VolumeControl
+              open={volumeOpen}
+              onOpen={() => {
+                if (volumeHideTimerRef.current) {
+                  clearTimeout(volumeHideTimerRef.current);
+                  volumeHideTimerRef.current = null;
+                }
+                setVolumeOpen(true);
+              }}
+              className={action}
+            />
+          )}
         </div>
           </div>
         </div>

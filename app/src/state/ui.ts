@@ -1,4 +1,10 @@
 import { create } from 'zustand';
+import {
+  clampSidePanelWidth,
+  clampSidebarWidth,
+  SIDE_PANEL_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_DEFAULT,
+} from '@/lib/panelResize';
 
 export type SidePanel = 'up-next' | 'lyrics' | null;
 export type FullScreenPanel = 'lyrics' | 'queue' | null;
@@ -26,6 +32,13 @@ interface UiState {
   /** The sidebar as a drawer, below 484px where it's otherwise hidden. */
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
+  /** User-resized widths of the left sidebar and the right lyrics/Up Next panel. */
+  sidebarWidth: number;
+  sidePanelWidth: number;
+  setSidebarWidth: (width: number) => void;
+  setSidePanelWidth: (width: number) => void;
+  resetSidebarWidth: () => void;
+  resetSidePanelWidth: () => void;
   /** The extension install banner, dismissed for this tab only. */
   installBannerDismissed: boolean;
   dismissInstallBanner: () => void;
@@ -51,6 +64,35 @@ const BANNER_KEY = 'bitchord:install-banner-dismissed';
 const THEME_KEY = 'bitchord:theme';
 const FS_PANEL_KEY = 'bitchord:fs-panel';
 const FS_THEME_KEY = 'bitchord:fs-theme';
+const SIDEBAR_WIDTH_KEY = 'bitchord:sidebar-width';
+const SIDE_PANEL_WIDTH_KEY = 'bitchord:side-panel-width';
+
+function readInitialWidth(key: string, fallback: number, clamp: (width: number) => number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clamp(parsed) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveWidth(key: string, width: number): void {
+  try {
+    localStorage.setItem(key, String(width));
+  } catch {
+    // The width still applies for this session.
+  }
+}
+
+function clearWidth(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Nothing to clear when storage is unavailable.
+  }
+}
 
 function readInitialFsPanel(): FullScreenPanel {
   const saved = localStorage.getItem(FS_PANEL_KEY);
@@ -119,6 +161,26 @@ export const useUi = create<UiState>()((set) => ({
     set((s) => (s.fullScreenPhase === 'closing' ? { fullScreenPhase: 'closed', fullScreen: false } : s)),
   drawerOpen: false,
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
+  sidebarWidth: readInitialWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth),
+  sidePanelWidth: readInitialWidth(SIDE_PANEL_WIDTH_KEY, SIDE_PANEL_WIDTH_DEFAULT, clampSidePanelWidth),
+  setSidebarWidth: (width) => {
+    const next = clampSidebarWidth(width);
+    saveWidth(SIDEBAR_WIDTH_KEY, next);
+    set({ sidebarWidth: next });
+  },
+  setSidePanelWidth: (width) => {
+    const next = clampSidePanelWidth(width);
+    saveWidth(SIDE_PANEL_WIDTH_KEY, next);
+    set({ sidePanelWidth: next });
+  },
+  resetSidebarWidth: () => {
+    clearWidth(SIDEBAR_WIDTH_KEY);
+    set({ sidebarWidth: SIDEBAR_WIDTH_DEFAULT });
+  },
+  resetSidePanelWidth: () => {
+    clearWidth(SIDE_PANEL_WIDTH_KEY);
+    set({ sidePanelWidth: SIDE_PANEL_WIDTH_DEFAULT });
+  },
   installBannerDismissed: sessionStorage.getItem(BANNER_KEY) === '1',
   dismissInstallBanner: () => {
     sessionStorage.setItem(BANNER_KEY, '1');

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { MusicItem } from '@/data/music/types';
@@ -61,7 +62,18 @@ function PlayPlatter({ item }: { item: MusicItem }) {
 }
 
 /** The artwork with its hover scrim, linking to the item or playing it. */
-function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number; aspect: number }) {
+function LockupArtwork({
+  item,
+  width,
+  aspect,
+  action,
+}: {
+  item: MusicItem;
+  width: number;
+  aspect: number;
+  /** Optional top-right control (e.g. Hide/Show for a library playlist). */
+  action?: ReactNode;
+}) {
   const href = hrefFor(item);
   const current = usePlayer((s) =>
     isMusicItemCurrent(
@@ -97,16 +109,26 @@ function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number
           className="absolute top-2 right-2 z-3 grid size-7 place-items-center rounded-full bg-thin-material text-white opacity-0 transition-opacity duration-100 ease-in group-hover/art:opacity-100 group-hover/art:[backdrop-filter:saturate(180%)_blur(16px)] focus-visible:opacity-100 focus-visible:[backdrop-filter:saturate(180%)_blur(16px)] hover:bg-key-bg data-open:opacity-100 data-open:[backdrop-filter:saturate(180%)_blur(16px)]"
         />
       )}
+      {action && <div className="absolute top-2 right-2 z-3">{action}</div>}
     </div>
   );
 }
 
 /** Square lockup (report §2): artwork, hover scrim with play platter, title and subtitle. */
-export function SquareLockup({ item, width = 220 }: { item: MusicItem; width?: number }) {
+export function SquareLockup({
+  item,
+  width = 220,
+  action,
+}: {
+  item: MusicItem;
+  width?: number;
+  /** Optional top-right control shown over the artwork (library playlist visibility). */
+  action?: ReactNode;
+}) {
   const href = hrefFor(item);
   return (
     <div className={lockup}>
-      <LockupArtwork item={item} width={Math.max(width, 280)} aspect={1} />
+      <LockupArtwork item={item} width={Math.max(width, 280)} aspect={1} action={action} />
       <div className={caption}>
         <div className={title}>
           {href ? (

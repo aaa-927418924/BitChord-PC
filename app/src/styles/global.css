@@ -695,3 +695,8 @@
     }
   }
 }
+
+/* With a custom background photo, tinted pages let some of the photo show through instead of covering it. */
+[data-custom-background] main[data-tint] {
+  background-color: color-mix(in srgb, var(--page-tint) 78%, transparent);
+}

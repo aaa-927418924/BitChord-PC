@@ -1,5 +1,5 @@
-﻿import { lazy, Suspense, useEffect, useState } from 'react';
-import { AudioLines, ChevronRight, Gauge, Layers, Link2, Palette, PenTool, Quote, ShieldCheck } from 'lucide-react';
+﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { AudioLines, ChevronRight, Gauge, Image, Layers, Link2, Palette, PenTool, Quote, ShieldCheck } from 'lucide-react';
 import { config } from '@/config';
 import { PageHeader } from '@/components/PageHeader';
 import { useAppleSettings, type MotionQuality } from '@/data/apple/motionArt';
@@ -14,6 +14,13 @@ import { queryClient } from '@/lib/queryClient';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { AppleMusicToggles, LyricSourcesAccess, Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
+import {
+  BACKGROUND_BLUR_MAX,
+  BACKGROUND_BLUR_MIN,
+  BACKGROUND_OPACITY_MAX,
+  BACKGROUND_OPACITY_MIN,
+  useBackgroundSettings,
+} from '@/state/background';
 import { useUi, type FullScreenTheme, type ThemePreference } from '@/state/ui';
 
 const LyricsSettings = lazy(() => import('@/shell/LyricsSettings').then((m) => ({ default: m.LyricsSettings })));
@@ -180,6 +187,125 @@ function ArtistSignatureSettings() {
   );
 }
 
+/** Custom app-wide background image, with live opacity and blur controls. */
+function BackgroundSettings() {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const imageUrl = useBackgroundSettings((s) => s.imageUrl);
+  const imageName = useBackgroundSettings((s) => s.imageName);
+  const opacity = useBackgroundSettings((s) => s.opacity);
+  const blur = useBackgroundSettings((s) => s.blur);
+  const setImage = useBackgroundSettings((s) => s.setImage);
+  const clearImage = useBackgroundSettings((s) => s.clearImage);
+  const setOpacity = useBackgroundSettings((s) => s.setOpacity);
+  const setBlur = useBackgroundSettings((s) => s.setBlur);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const choose = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await setImage(file);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Couldn’t use that image.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sliderRow = 'grid grid-cols-[84px_minmax(0,1fr)_44px] items-center gap-3 type-body';
+  const range = 'h-1.5 w-full cursor-pointer accent-key disabled:cursor-default disabled:opacity-40';
+  return (
+    <section className={`${settingsUi.group} mt-3`} aria-label="Background">
+      <div className={`${settingsUi.row} gap-3`}>
+        <span className={settingsUi.rowIcon} aria-hidden="true">
+          {imageUrl ? (
+            <img src={imageUrl} alt="" className="size-6 rounded-[5px] object-cover" />
+          ) : (
+            <Image size={18} />
+          )}
+        </span>
+        <span className={settingsUi.rowText}>
+          <span>Background Image</span>
+          <span className={`${settingsUi.rowDetail} truncate`}>
+            {imageUrl ? (imageName ?? 'Custom image') : 'Show a photo behind the app, sidebar and lyrics.'}
+          </span>
+        </span>
+        <div className="flex flex-none items-center gap-2">
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            aria-label="Choose background image"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              void choose(file);
+            }}
+          />
+          <button
+            type="button"
+            className={settingsUi.secondaryButton}
+            disabled={busy}
+            onClick={() => inputRef.current?.click()}
+          >
+            {busy ? 'Loading…' : imageUrl ? 'Change' : 'Choose Image'}
+          </button>
+          {imageUrl && (
+            <button
+              type="button"
+              className={`${settingsUi.secondaryButton} text-destructive!`}
+              disabled={busy}
+              onClick={() => {
+                setError(null);
+                void clearImage();
+              }}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      </div>
+      {error && <p className="px-4 pb-3 pl-13 type-callout text-destructive">{error}</p>}
+      <div className="flex flex-col gap-3 border-t-[0.5px] border-t-divider px-4 py-3">
+        <label className={sliderRow}>
+          <span className="text-primary">Opacity</span>
+          <input
+            type="range"
+            min={BACKGROUND_OPACITY_MIN}
+            max={BACKGROUND_OPACITY_MAX}
+            step={1}
+            value={opacity}
+            disabled={!imageUrl}
+            aria-label="Background image opacity"
+            className={range}
+            onChange={(event) => setOpacity(Number(event.currentTarget.value))}
+          />
+          <span className="text-right tabular-nums text-secondary">{opacity}%</span>
+        </label>
+        <label className={sliderRow}>
+          <span className="text-primary">Blur</span>
+          <input
+            type="range"
+            min={BACKGROUND_BLUR_MIN}
+            max={BACKGROUND_BLUR_MAX}
+            step={1}
+            value={blur}
+            disabled={!imageUrl}
+            aria-label="Background image blur"
+            className={range}
+            onChange={(event) => setBlur(Number(event.currentTarget.value))}
+          />
+          <span className="text-right tabular-nums text-secondary">{blur}px</span>
+        </label>
+        <p className={settingsUi.rowDetail}>Opacity fades the photo into the theme background; blur softens it behind the interface.</p>
+      </div>
+    </section>
+  );
+}
+
 /** Appearance: theme, artwork and lyric sources. */
 export default function AppearanceSettingsPage() {
   const extension = useExtension();
@@ -234,6 +360,8 @@ export default function AppearanceSettingsPage() {
             />
           </div>
         </section>
+
+        <BackgroundSettings />
 
         {!config.desktop && (
           <section className={`${settingsUi.group} mt-3`}>

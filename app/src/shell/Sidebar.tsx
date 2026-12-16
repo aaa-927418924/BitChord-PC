@@ -1,9 +1,10 @@
-import { ArrowUpRight, CircleArrowDown, ListMusic, Settings } from 'lucide-react';
+import { ArrowUpRight, CircleArrowDown, EyeOff, ListMusic, Settings } from 'lucide-react';
 import type { CSSProperties, MouseEvent } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
 import { useLocation, useNavigate } from 'react-router';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
 import { LogoMark } from '@/components/icons/LogoMark';
+import { Artwork } from '@/components/music/Artwork';
 import {
   AlbumsIcon,
   AllPlaylistsIcon,
@@ -27,9 +28,24 @@ import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useExtensionUpdate } from '@/extension/useExtensionUpdate';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import {
+  isPlaylistHidden,
+  playlistVisibilityKey,
+  useHiddenPlaylists,
+  type PlaylistSource,
+} from '@/state/hiddenPlaylists';
 import { usePlayer } from '@/state/player';
+import { toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
+import {
+  clampSidebarWidth,
+  maxSidebarWidth,
+  SIDEBAR_RESIZE_MIN_VIEWPORT,
+  SIDEBAR_WIDTH_MIN,
+} from '@/lib/panelResize';
+import { useViewportWidth } from '@/lib/useViewport';
 import { AccountButton } from './AccountButton';
+import { ResizeHandle } from './ResizeHandle';
 import { openUpdateDialog, useSoftwareUpdate } from './softwareUpdate';
 import {
   getLastNonSettingsHref,
@@ -135,11 +151,43 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
   );
 }
 
+/** A playlist's cover when it has one, otherwise the music-note glyph. */
+function PlaylistCover({ thumbnail }: { thumbnail: string | null }) {
+  if (!thumbnail) {
+    return (
+      <span className={icon}>
+        <ListMusic size={17} strokeWidth={1.8} />
+      </span>
+    );
+  }
+  return (
+    <span className="block size-6 flex-none overflow-hidden rounded-[6px]" aria-hidden="true">
+      <Artwork src={thumbnail} displayWidth={24} radius="6px" className="h-full" />
+    </span>
+  );
+}
+
+const hideButton =
+  'pointer-events-none absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-[7px] text-secondary opacity-0 transition-[opacity,background-color,color] duration-150 group-hover/playlist:pointer-events-auto group-hover/playlist:opacity-100 hover:bg-quaternary hover:text-primary focus-visible:pointer-events-auto focus-visible:bg-quaternary focus-visible:text-primary focus-visible:opacity-100';
+
+function hidePlaylistWithUndo(source: PlaylistSource, id: string, title: string): void {
+  const key = playlistVisibilityKey(source, id);
+  useHiddenPlaylists.getState().hide(key);
+  toast(`Hidden “${title}”`, {
+    label: 'Undo',
+    run: () => useHiddenPlaylists.getState().show(key),
+  });
+}
+
 /** Library and Playlists (report §1), once YouTube requests are made as the user. */
 function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
   const playlists = useLibraryPlaylists();
+  const hidden = useHiddenPlaylists((s) => s.hidden);
   const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const allPlaylists = playlists.data ?? [];
+  const visiblePlaylists = allPlaylists.filter((playlist) => !isPlaylistHidden(hidden, 'youtube', playlist.id));
+  const hiddenCount = allPlaylists.filter((playlist) => isPlaylistHidden(hidden, 'youtube', playlist.id)).length;
   return (
     <>
       <h2 className={sectionHeader}>Library</h2>
@@ -152,26 +200,49 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
             <span className={navLabel}>{LIBRARY_SECTIONS.playlists.title}</span>
           </SectionNavLink>
         </li>
-        {playlists.data?.map((playlist) => {
+        {visiblePlaylists.map((playlist) => {
           const isCurrent = isQueueSourceCurrent(activeSource, 'playlist', playlist.id);
           return (
             <li key={playlist.id}>
-              <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item} onNavigate={onNavigate}>
-                <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
-                </span>
-                <span className={navLabel}>{playlist.title}</span>
-                {isCurrent && (
-                  <PlayingIndicator
-                    playing={playing}
-                    plate={false}
-                    className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
-                  />
-                )}
-              </SectionNavLink>
+              <div className="group/playlist relative">
+                <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item} onNavigate={onNavigate}>
+                  <PlaylistCover thumbnail={playlist.thumbnail} />
+                  <span className={navLabel}>{playlist.title}</span>
+                  {isCurrent && (
+                    <PlayingIndicator
+                      playing={playing}
+                      plate={false}
+                      className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
+                    />
+                  )}
+                  <span className="size-6 flex-none" aria-hidden="true" />
+                </SectionNavLink>
+                <button
+                  type="button"
+                  className={hideButton}
+                  aria-label={`Hide ${playlist.title}`}
+                  title="Hide playlist"
+                  onClick={() => hidePlaylistWithUndo('youtube', playlist.id, playlist.title)}
+                >
+                  <EyeOff size={15} strokeWidth={1.9} />
+                </button>
+              </div>
             </li>
           );
         })}
+        {hiddenCount > 0 && (
+          <li>
+            <SectionNavLink to="/library/playlists?hidden=1" className={item} onNavigate={onNavigate}>
+              <span className={icon}>
+                <EyeOff size={18} strokeWidth={1.8} />
+              </span>
+              <span className={navLabel}>Hidden Playlists</span>
+              <span className="ml-auto rounded-[10px] bg-quaternary px-1.5 type-subhead-emphasized text-secondary">
+                {hiddenCount}
+              </span>
+            </SectionNavLink>
+          </li>
+        )}
       </ul>
     </>
   );
@@ -180,8 +251,12 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
 /** Spotify's playlists, once the extension can read them as the user (prompt §7.1). */
 function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
   const playlists = useSpotifyPlaylists();
+  const hidden = useHiddenPlaylists((s) => s.hidden);
   const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const allPlaylists = playlists.data ?? [];
+  const visiblePlaylists = allPlaylists.filter((playlist) => !isPlaylistHidden(hidden, 'spotify', playlist.id));
+  const hiddenCount = allPlaylists.filter((playlist) => isPlaylistHidden(hidden, 'spotify', playlist.id)).length;
   return (
     <>
       <h2 className={sectionHeader}>Spotify</h2>
@@ -192,26 +267,49 @@ function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
             <span className={navLabel}>All Spotify Playlists</span>
           </SectionNavLink>
         </li>
-        {playlists.data?.map((playlist) => {
+        {visiblePlaylists.map((playlist) => {
           const isCurrent = isQueueSourceCurrent(activeSource, 'spotify-playlist', playlist.id);
           return (
             <li key={playlist.id}>
-              <SectionNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onNavigate={onNavigate}>
-                <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
-                </span>
-                <span className={navLabel}>{playlist.name}</span>
-                {isCurrent && (
-                  <PlayingIndicator
-                    playing={playing}
-                    plate={false}
-                    className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
-                  />
-                )}
-              </SectionNavLink>
+              <div className="group/playlist relative">
+                <SectionNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onNavigate={onNavigate}>
+                  <PlaylistCover thumbnail={playlist.imageUrl} />
+                  <span className={navLabel}>{playlist.name}</span>
+                  {isCurrent && (
+                    <PlayingIndicator
+                      playing={playing}
+                      plate={false}
+                      className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
+                    />
+                  )}
+                  <span className="size-6 flex-none" aria-hidden="true" />
+                </SectionNavLink>
+                <button
+                  type="button"
+                  className={hideButton}
+                  aria-label={`Hide ${playlist.name}`}
+                  title="Hide playlist"
+                  onClick={() => hidePlaylistWithUndo('spotify', playlist.id, playlist.name)}
+                >
+                  <EyeOff size={15} strokeWidth={1.9} />
+                </button>
+              </div>
             </li>
           );
         })}
+        {hiddenCount > 0 && (
+          <li>
+            <SectionNavLink to="/spotify?hidden=1" className={item} onNavigate={onNavigate}>
+              <span className={icon}>
+                <EyeOff size={18} strokeWidth={1.8} />
+              </span>
+              <span className={navLabel}>Hidden Playlists</span>
+              <span className="ml-auto rounded-[10px] bg-quaternary px-1.5 type-subhead-emphasized text-secondary">
+                {hiddenCount}
+              </span>
+            </SectionNavLink>
+          </li>
+        )}
       </ul>
     </>
   );
@@ -230,6 +328,12 @@ export function Sidebar() {
   const navigate = useNavigate();
   const drawerOpen = useUi((s) => s.drawerOpen);
   const setDrawerOpen = useUi((s) => s.setDrawerOpen);
+  const sidebarWidth = useUi((s) => s.sidebarWidth);
+  const setSidebarWidth = useUi((s) => s.setSidebarWidth);
+  const resetSidebarWidth = useUi((s) => s.resetSidebarWidth);
+  const viewportWidth = useViewportWidth();
+  const resizable = viewportWidth >= SIDEBAR_RESIZE_MIN_VIEWPORT;
+  const effectiveSidebarWidth = clampSidebarWidth(sidebarWidth, viewportWidth);
   const update = useExtensionUpdate();
   const softwareUpdate = useSoftwareUpdate();
   const signedIn = useSignedIn();
@@ -340,6 +444,18 @@ export function Sidebar() {
             </PrefetchNavLink>
           </div>
         </div>
+        {resizable && (
+          <ResizeHandle
+            label="Resize sidebar"
+            edge="right"
+            value={effectiveSidebarWidth}
+            min={SIDEBAR_WIDTH_MIN}
+            max={maxSidebarWidth(viewportWidth)}
+            onChange={setSidebarWidth}
+            onReset={resetSidebarWidth}
+            className="absolute inset-y-0 right-0 z-30 hidden w-2.5 cursor-col-resize md:block"
+          />
+        )}
       </nav>
       {drawerOpen && <div className="absolute inset-0 z-[calc(var(--z-web-chrome)-1)] hidden bg-scrim max-sm:block" onClick={close} aria-hidden="true" />}
     </>
