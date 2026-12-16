@@ -14,7 +14,8 @@ minimumReleaseAgeExclude:
 allowBuilds:
   protobufjs: false
   # The desktop app (desktop): esbuild's postinstall checks its native
-  # binary; electron-winstaller's is for Squirrel installers, which the
-  # NSIS build doesn't use.
+  # binary, Electron's downloads the runtime, and electron-winstaller's is for
+  # Squirrel installers, which the NSIS build doesn't use.
+  electron: true
   esbuild: true
   electron-winstaller: false
