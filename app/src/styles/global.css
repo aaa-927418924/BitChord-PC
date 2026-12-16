@@ -703,3 +703,12 @@
 [data-custom-background] main[data-tint] {
   background-color: color-mix(in srgb, var(--page-tint) 78%, transparent);
 }
+
+@keyframes replay-story-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}

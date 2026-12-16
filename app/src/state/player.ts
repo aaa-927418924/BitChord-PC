@@ -27,6 +27,7 @@ import { desktop, exclusiveDevicesKey, getCachedDesktopSettings, isBitPerfectEli
 import { getExclusiveFallbackReason } from '@/playback/exclusiveTransport';
 import { toast } from '@/state/toast';
 import { equalPowerCrossfade } from '@/playback/equalPowerFade';
+import { loudnessGain, masterOutputLevel } from '@/playback/loudness';
 import { hasLocalDownload } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
 import { trackLog } from '@/playback/trackLog';
@@ -90,6 +91,8 @@ interface Settings {
   preferMusicOnly: boolean;
   /** Sync the last played song across Desktop and Mobile signed in with the same YouTube account. */
   syncSong: boolean;
+  /** Even out track-to-track loudness from the source's loudness figure (attenuates loud tracks only). */
+  loudnessNormalization: boolean;
 }
 
 interface PlayerState extends Settings {
@@ -152,6 +155,7 @@ interface PlayerState extends Settings {
   setShowNerdStats: (on: boolean) => void;
   setPreferMusicOnly: (on: boolean) => void;
   setSyncSong: (on: boolean) => void;
+  setLoudnessNormalization: (on: boolean) => void;
 }
 
 // ---- Settings, kept across visits ---------------------------------------------------
@@ -169,6 +173,7 @@ const DEFAULT_SETTINGS: Settings = {
   showNerdStats: false,
   preferMusicOnly: false,
   syncSong: true,
+  loudnessNormalization: true,
 };
 
 function loadSettings(): Settings {
@@ -180,11 +185,11 @@ function loadSettings(): Settings {
 }
 
 function saveSettings(state: Settings) {
-  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong } =
+  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong, loudnessNormalization } =
     state;
   localStorage.setItem(
     SETTINGS_KEY,
-    JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong }),
+    JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong, loudnessNormalization }),
   );
 }
 
@@ -195,6 +200,8 @@ interface Deck {
   audio: HTMLAudioElement;
   /** The crossfade's share of the volume, 0–1. */
   gain: number;
+  /** The loaded track's source loudness figure (YouTube's relative dB), for normalization. */
+  loudnessDb: number | null;
 }
 
 let decks: Deck[] | null = null;
@@ -373,7 +380,7 @@ function getDecks(): Promise<Deck[]> {
       // is fetched with CORS (prompt §6, the Web Audio caveat).
       audio.crossOrigin = 'anonymous';
       const engine = new YouTubeEngine(audio);
-      const deck: Deck = { engine, audio, gain: 1 };
+      const deck: Deck = { engine, audio, gain: 1, loudnessDb: null };
       engine.onFatal = (videoId, message) => {
         if (decks?.[active] !== deck) return;
         trackLog.e(`stopped: ${message}`, videoId);
@@ -441,7 +448,7 @@ export function pauseForSleep(): void {
 let exclusiveMuteHold = false;
 
 function applyVolumes() {
-  const { volume, muted, status } = usePlayer.getState();
+  const { volume, muted, status, loudnessNormalization } = usePlayer.getState();
   const front = decks?.[active];
   if (front?.engine.isExclusiveActive()) {
     // True bit-perfect pass-through: keep gain bypassed at 1.0; only hardware silence on Mute.
@@ -455,18 +462,22 @@ function applyVolumes() {
     return;
   }
   exclusiveMuteHold = false;
-  const level = (muted ? 0 : Math.min(1, Math.max(0, volume))) * sleepGain;
+  // Calibrated slider level (80% ≈ the old 20%) and the sleep fade.
+  const level = masterOutputLevel(volume, sleepGain, muted);
   if (graph) {
     // Routed through Web Audio: the elements stay at 1 and the graph carries volume and the fade.
     const now = graph.ctx.currentTime;
     graph.master.gain.setTargetAtTime(level, now, 0.015);
     (decks ?? []).forEach((deck, n) => {
       deck.audio.volume = 1;
-      graph!.decks[n]!.fader.gain.setTargetAtTime(deck.gain, now, 0.015);
+      const normalized = loudnessGain(deck.loudnessDb, loudnessNormalization);
+      graph!.decks[n]!.fader.gain.setTargetAtTime(deck.gain * normalized, now, 0.015);
     });
     return;
   }
-  for (const deck of decks ?? []) deck.audio.volume = level * deck.gain;
+  for (const deck of decks ?? []) {
+    deck.audio.volume = level * deck.gain * loudnessGain(deck.loudnessDb, loudnessNormalization);
+  }
 }
 
 // ---- AutoMix (playback/automix): the two decks routed through Web Audio, mixed like a DJ ----
@@ -1222,6 +1233,12 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   toggleMute() {
     set({ muted: !get().muted });
+    applyVolumes();
+    saveSettings(get());
+  },
+
+  setLoudnessNormalization(loudnessNormalization) {
+    set({ loudnessNormalization });
     applyVolumes();
     saveSettings(get());
   },
@@ -2154,7 +2171,10 @@ function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) 
     format: track.format,
     loudnessDb: track.loudnessDb,
   };
+  const frontDeck = decks?.[active];
+  if (frontDeck) frontDeck.loudnessDb = track.loudnessDb ?? null;
   usePlayer.setState({ nowPlaying, error: null });
+  applyVolumes();
   updateMediaSession(nowPlaying);
   followVideo();
 }

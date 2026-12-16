@@ -38,7 +38,8 @@ export default function PlaybackSettingsPage() {
   const automixBars = usePlayer((s) => s.automixBars);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
   const syncSong = usePlayer((s) => s.syncSong);
-  const { setAutoplay, setCrossfade, setAutomixBars, setShowNerdStats, setSyncSong } = usePlayer.getState();
+  const loudnessNormalization = usePlayer((s) => s.loudnessNormalization);
+  const { setAutoplay, setCrossfade, setAutomixBars, setShowNerdStats, setSyncSong, setLoudnessNormalization } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
 
   const settings = useDesktopSettings();
@@ -127,6 +128,13 @@ export default function PlaybackSettingsPage() {
             icon={<ListMusic size={18} />}
             checked={autoplay}
             onChange={setAutoplay}
+          />
+          <Toggle
+            label="Loudness Normalization"
+            detail="Evens out volume between songs using the source's loudness data. Loud tracks are turned down; quiet tracks are never boosted."
+            icon={<AudioWaveform size={18} />}
+            checked={loudnessNormalization}
+            onChange={setLoudnessNormalization}
           />
           <label
             className={`${settingsUi.controlRow} ${mixingHeld ? 'cursor-not-allowed opacity-50 hover:bg-transparent' : ''}`}
