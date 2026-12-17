@@ -15,7 +15,13 @@ import { settingsUi } from './settingsStyles';
 export default function ConnectSettingsPage() {
   const snapshot = useConnect((s) => s.snapshot);
   const [name, setName] = useState<string | null>(null);
-  useEffect(() => void rescan(), []);
+  useEffect(() => {
+    void rescan();
+    // Keep looking while this page is open: the phone may only start
+    // advertising after the page was opened.
+    const timer = window.setInterval(() => void rescan(), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
   useEffect(() => void ensureAddonsLoaded(), []);
   // Re-render when this computer's own addons change, so "Added" shows.
   useAddons((s) => s.sources);
@@ -71,6 +77,18 @@ export default function ConnectSettingsPage() {
                 </button>
               ))}
             </span>
+          </div>
+          <div className={settingsUi.controlRow}>
+            <span className={settingsUi.rowIcon}>
+              <Wifi size={18} />
+            </span>
+            <span className={settingsUi.rowText}>
+              <span>Find Phones</span>
+              <span className={settingsUi.rowDetail}>Scanning every few seconds while this page is open.</span>
+            </span>
+            <button className={settingsUi.secondaryButton} onClick={() => void rescan()}>
+              Rescan
+            </button>
           </div>
         </section>
 

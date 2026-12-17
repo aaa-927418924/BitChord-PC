@@ -79,6 +79,7 @@ export class ConnectManager {
   private pairing: ConnectPairing | null = null;
   private pairingCancel: (() => void) | null = null;
   private scanning: Promise<void> | null = null;
+  private scanAgain = false;
   private scanTimer: ReturnType<typeof setInterval> | null = null;
   private netTimer: ReturnType<typeof setInterval> | null = null;
   private lastNetwork = '';
@@ -97,9 +98,7 @@ export class ConnectManager {
   private run() {
     this.lastNetwork = networkSignature();
     this.scanSoon();
-    this.scanTimer ??= setInterval(() => {
-      if (this.phones.some((p) => !this.live.get(p.id)?.link)) this.scanSoon();
-    }, SCAN_MS);
+    this.scanTimer ??= setInterval(() => this.scanSoon(), SCAN_MS);
     this.netTimer ??= setInterval(() => {
       const now = networkSignature();
       if (now !== this.lastNetwork) {
@@ -118,6 +117,7 @@ export class ConnectManager {
     this.netTimer = null;
     for (const entry of this.live.values()) entry.link?.close('off');
     this.live.clear();
+    this.scanAgain = false;
     this.pairingCancel?.();
   }
 
@@ -241,9 +241,20 @@ export class ConnectManager {
   // ---- Finding and dialling --------------------------------------------------------------
 
   private scanSoon() {
-    if (!this.enabled || this.scanning) return;
+    if (!this.enabled) return;
+    if (this.scanning) {
+      // A scan just started before the phone advertised (or before a page
+      // opened): run one more as soon as it settles instead of dropping it.
+      this.scanAgain = true;
+      return;
+    }
+    this.scanAgain = false;
     this.scanning = this.scan().finally(() => {
       this.scanning = null;
+      if (this.scanAgain && this.enabled) {
+        this.scanAgain = false;
+        this.scanSoon();
+      }
     });
   }
 
@@ -269,6 +280,13 @@ export class ConnectManager {
   /** Says hello to one candidate; resumes the session when it is a paired phone, lists it when not. */
   private async consider(candidate: Found) {
     if (candidate.id && this.live.get(candidate.id)?.link) return;
+    // An unpaired phone already listed needs no greeting on every scan; keep
+    // its address current and let Pair dial it when asked.
+    const known = candidate.id ? this.live.get(candidate.id) : null;
+    if (candidate.id && known?.hello && !this.phones.some((p) => p.id === candidate.id)) {
+      known.found = { ...candidate, id: candidate.id, name: known.hello.name };
+      return;
+    }
     const key = `${candidate.host}:${candidate.port}`;
     if (this.dialling.has(key)) return;
     this.dialling.add(key);
