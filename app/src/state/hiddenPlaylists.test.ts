@@ -40,4 +40,13 @@ describe('hidden playlists store', () => {
     useHiddenPlaylists.getState().showAll();
     expect(useHiddenPlaylists.getState().hidden).toEqual([]);
   });
+
+  it('matches YouTube playlist ids whether or not either side carries the VL browse prefix', () => {
+    const hidden = ['youtube:VLPL123', 'spotify:VLPL123'];
+    expect(isPlaylistHidden(hidden, 'youtube', 'PL123')).toBe(true);
+    expect(isPlaylistHidden(['youtube:PL123'], 'youtube', 'VLPL123')).toBe(true);
+    expect(isPlaylistHidden(hidden, 'youtube', 'PL999')).toBe(false);
+    expect(isPlaylistHidden(hidden, 'spotify', 'PL123')).toBe(false);
+    expect(isPlaylistHidden(hidden, 'youtube', '')).toBe(false);
+  });
 });

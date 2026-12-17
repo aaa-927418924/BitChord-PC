@@ -550,6 +550,44 @@ describe('useDesktopPlaybackSync', () => {
     expect(trayRpcResults).toContainEqual({ id: 11, ok: true });
   });
 
+  it('excludes hidden playlists from the tray Add to Playlist RPC', async () => {
+    const { useHiddenPlaylists } = await import('./state/hiddenPlaylists');
+    useHiddenPlaylists.setState({ hidden: ['youtube:VLPL_HIDE'] });
+    fetchPlaylistOptionsSpy.mockResolvedValueOnce([
+      { playlistId: 'PL_HIDE', title: 'Liked Songs' },
+      { playlistId: 'PL_SHOW', title: 'Favorite Songs' },
+    ]);
+    trayRpcResults.length = 0;
+
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    await act(async () => {
+      usePlayer.setState({
+        nowPlaying: {
+          videoId: 'v-like-2',
+          title: 'Track Like',
+          artist: 'Artist Like',
+          artworkUrl: null,
+          durationSec: 180,
+          streamInfo: null,
+          stream: null,
+        },
+        status: 'playing',
+      });
+    });
+    await act(async () => {
+      for (const listener of trayRpcListeners) await listener({ id: 12, type: 'getPlaylists' });
+    });
+
+    expect(trayRpcResults).toContainEqual({
+      id: 12,
+      ok: true,
+      playlists: [{ playlistId: 'PL_SHOW', title: 'Favorite Songs' }],
+    });
+    useHiddenPlaylists.setState({ hidden: [] });
+  });
+
   it('opens artist page, album page, or fullscreen fallback from tray header clicks', async () => {
     navigateSpy.mockClear();
     trackLinksMock = null;

@@ -8,8 +8,6 @@ import {
   ArtistIcon,
   AutomixIcon,
   CopyLogIcon,
-  DislikeFilledIcon,
-  DislikeIcon,
   DownloadIcon,
   DownloadedIcon,
   DownloadProgressRing,
@@ -43,7 +41,6 @@ import {
   usePlaylistOptions,
   useRemoveFromHistory,
   useRemoveFromPlaylist,
-  useSetDisliked,
   useSetLiked,
   useSignedIn,
 } from '@/data/music/queries';
@@ -91,6 +88,7 @@ import { openSongInfo } from '@/shell/SongInfoDialog';
 import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
+import { isPlaylistHidden, useHiddenPlaylists } from '@/state/hiddenPlaylists';
 
 export type TrackMenuVariant = 'outside' | 'now-playing';
 
@@ -111,7 +109,11 @@ export function PlaylistChoices({
   const firstId = Array.isArray(videoId) ? (videoId[0] ?? '') : videoId;
   const options = usePlaylistOptions(firstId, Boolean(firstId));
   const add = useAddToPlaylist();
+  const hidden = useHiddenPlaylists((s) => s.hidden);
   const count = Array.isArray(videoId) ? videoId.length : 1;
+  const visibleOptions = options.data?.filter(
+    (option) => !isPlaylistHidden(hidden, 'youtube', option.playlistId),
+  );
   return (
     <>
       <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
@@ -134,7 +136,12 @@ export function PlaylistChoices({
           No playlists yet
         </MenuItem>
       )}
-      {options.data?.map((option) => (
+      {!!options.data?.length && visibleOptions?.length === 0 && (
+        <MenuItem disabled onSelect={() => {}}>
+          All playlists are hidden
+        </MenuItem>
+      )}
+      {visibleOptions?.map((option) => (
         <MenuItem
           key={option.playlistId}
           onSelect={() => {
@@ -368,13 +375,11 @@ function LyricsOffsetChoices({ onBack }: { onBack: () => void }) {
   );
 }
 
-function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; signedIn: boolean; nowPlaying: boolean }) {
+function QuickActionsGroup({ track, signedIn }: { track: Track; signedIn: boolean }) {
   const ownSong = !isAddonKey(track.videoId);
   const status = useLikeStatus(signedIn && ownSong ? track.videoId : null);
   const setLiked = useSetLiked();
-  const setDisliked = useSetDisliked();
   const liked = status.data === 'LIKE';
-  const disliked = status.data === 'DISLIKE';
   const rated = signedIn && ownSong;
 
   return (
@@ -391,24 +396,6 @@ function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; sign
               { onError: () => toast('Couldn’t update your likes') },
             )
           }
-        />
-      )}
-      {rated && (
-        <MenuQuickAction
-          icon={disliked ? <DislikeFilledIcon size={20} /> : <DislikeIcon size={20} />}
-          label={disliked ? 'Disliked' : 'Dislike'}
-          active={disliked}
-          disabled={status.isPending || setDisliked.isPending}
-          onSelect={() => {
-            setDisliked.mutate(
-              { videoId: track.videoId, disliked: !disliked },
-              { onError: () => toast('Couldn’t update your rating') },
-            );
-            // The phone's rule: disliking the song that's playing moves on from it.
-            if (!disliked && nowPlaying && usePlayer.getState().nowPlaying?.videoId === track.videoId) {
-              usePlayer.getState().next();
-            }
-          }}
         />
       )}
       <MenuQuickAction
@@ -671,7 +658,7 @@ function TrackMenuItems({
 
   return (
     <>
-      <QuickActionsGroup track={track} signedIn={signedIn} nowPlaying={nowPlaying} />
+      <QuickActionsGroup track={track} signedIn={signedIn} />
 
       {nowPlaying && <NowPlayingItems track={track} onClose={onClose} />}
 

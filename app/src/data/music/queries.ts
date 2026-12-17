@@ -34,6 +34,11 @@ import {
   type LikeStatus,
   type Paged,
 } from './api';
+import {
+  fetchFavoriteSongs,
+  setFavoriteSong,
+  type FavoriteSongsState,
+} from './favoriteSongs';
 import { isLibrarySection, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './library';
 import type { AlbumPage, BrowseLink, BrowsePage, HeaderInfo, PlaylistPage, Shelf, Track } from './types';
 
@@ -258,6 +263,64 @@ export function useSetLiked() {
   });
 }
 
+export const favoriteSongsQueryKey = ['music', 'favorite-songs'] as const;
+
+export const favoriteSongsQuery = queryOptions({
+  queryKey: favoriteSongsQueryKey,
+  queryFn: fetchFavoriteSongs,
+  staleTime: 60_000,
+});
+
+/** Whether the track is in the user's "Favorite Songs" playlist. */
+export function useFavoriteStatus(videoId: string | null) {
+  const signedIn = useSignedIn();
+  const enabled = signedIn && !!videoId;
+  const query = useQuery({ ...favoriteSongsQuery, enabled });
+  const favorite =
+    !!videoId && !!query.data && Object.prototype.hasOwnProperty.call(query.data.entries, videoId);
+  return {
+    favorite,
+    isPending: enabled && query.isPending,
+    isError: query.isError,
+  };
+}
+
+interface FavoriteMutationContext {
+  previous: FavoriteSongsState | null | undefined;
+}
+
+/** Add or remove the track from "Favorite Songs", shown at once and rolled back on failure. */
+export function useSetFavorite() {
+  return useMutation<{ playlistId: string }, Error, { videoId: string; favorite: boolean }, FavoriteMutationContext>({
+    mutationFn: ({ videoId, favorite }) => setFavoriteSong(videoId, favorite),
+    onMutate: async ({ videoId, favorite }) => {
+      await queryClient.cancelQueries({ queryKey: favoriteSongsQueryKey });
+      const previous = queryClient.getQueryData<FavoriteSongsState | null>(favoriteSongsQueryKey);
+      if (previous) {
+        const entries = { ...previous.entries };
+        if (favorite) entries[videoId] = entries[videoId] ?? null;
+        else delete entries[videoId];
+        const next: FavoriteSongsState = { ...previous, entries };
+        queryClient.setQueryData<FavoriteSongsState | null>(favoriteSongsQueryKey, () => next);
+      }
+      return { previous };
+    },
+    onError: (_error, _variables, context) => {
+      if (context && context.previous !== undefined) {
+        queryClient.setQueryData(favoriteSongsQueryKey, context.previous);
+      }
+    },
+    onSettled: (data) => {
+      void queryClient.invalidateQueries({ queryKey: favoriteSongsQueryKey });
+      if (!data?.playlistId) return;
+      const bare = data.playlistId.replace(/^VL/, '');
+      for (const id of new Set([data.playlistId, bare, `VL${bare}`])) {
+        void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', id] });
+      }
+    },
+  });
+}
+
 /** Dislike or take it back, shown at once and put back if YouTube refuses. */
 export function useSetDisliked() {
   return useMutation({
@@ -286,6 +349,7 @@ export function useRemoveFromPlaylist() {
       const bare = playlistId.replace(/^VL/, '');
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', bare] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${bare}`] });
+      void queryClient.invalidateQueries({ queryKey: favoriteSongsQueryKey });
     },
   });
 }
@@ -340,6 +404,7 @@ export function useAddToPlaylist() {
     onSettled: (_data, _error, { playlistId }) => {
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', playlistId] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${playlistId.replace(/^VL/, '')}`] });
+      void queryClient.invalidateQueries({ queryKey: favoriteSongsQueryKey });
     },
   });
 }

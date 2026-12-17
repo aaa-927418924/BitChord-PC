@@ -1,5 +1,7 @@
 import { StarFilledIcon, StarIcon } from '@/components/icons/Transport';
-import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
+import { favoriteErrorMessage } from '@/data/music/favoriteSongs';
+import { useFavoriteStatus, useSetFavorite, useSignedIn } from '@/data/music/queries';
+import { toast } from '@/state/toast';
 
 interface FavoriteButtonProps {
   videoId: string | null;
@@ -8,28 +10,31 @@ interface FavoriteButtonProps {
 }
 
 /**
- * Apple's Favorite star, backed by YouTube Music's like (a liked song joins
- * Liked Music). Only shown signed in; the state is read from the track's
- * watch page, as YouTube's own player reads it.
+ * Apple's Favorite star, backed by membership in the "Favorite Songs" user
+ * playlist. Only shown signed in; missing playlists surface an explicit error
+ * instead of creating one implicitly.
  */
 export function FavoriteButton({ videoId, className, size = 18 }: FavoriteButtonProps) {
   const signedIn = useSignedIn();
-  const status = useLikeStatus(videoId);
-  const setLiked = useSetLiked();
+  const status = useFavoriteStatus(videoId);
+  const setFavorite = useSetFavorite();
   if (!signedIn || !videoId) return null;
-  const liked = status.data === 'LIKE';
+  const favorite = status.favorite;
   return (
     <button
       className={className}
-      aria-label={liked ? 'Unfavorite' : 'Favorite'}
-      aria-pressed={liked}
-      disabled={status.isPending}
+      aria-label={favorite ? 'Remove from Favorite Songs' : 'Add to Favorite Songs'}
+      aria-pressed={favorite}
+      disabled={status.isPending || setFavorite.isPending}
       onClick={(event) => {
         event.stopPropagation();
-        setLiked.mutate({ videoId, liked: !liked });
+        setFavorite.mutate(
+          { videoId, favorite: !favorite },
+          { onError: (error) => toast(favoriteErrorMessage(error)) },
+        );
       }}
     >
-      {liked ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}
+      {favorite ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}
     </button>
   );
 }

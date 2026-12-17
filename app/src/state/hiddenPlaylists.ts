@@ -11,7 +11,17 @@ export function playlistVisibilityKey(source: PlaylistSource, id: string): strin
 }
 
 export function isPlaylistHidden(hidden: readonly string[], source: PlaylistSource, id: string): boolean {
-  return hidden.includes(playlistVisibilityKey(source, id));
+  if (!id) return false;
+  if (source !== 'youtube') return hidden.includes(playlistVisibilityKey(source, id));
+  const wanted = normalizeYoutubeId(id);
+  return hidden.some((key) => {
+    if (!key.startsWith('youtube:')) return false;
+    return normalizeYoutubeId(key.slice('youtube:'.length)) === wanted;
+  });
+}
+
+function normalizeYoutubeId(id: string): string {
+  return id.startsWith('VL') ? id.slice(2) : id;
 }
 
 function readHidden(): string[] {

@@ -131,6 +131,7 @@ vi.mock('@/lib/usePageTint', () => ({
   usePageTint: () => undefined,
 }));
 
+import { useHiddenPlaylists } from '@/state/hiddenPlaylists';
 import { AlbumActions, sortAlbumTracks } from './AlbumActions';
 import { overlayGlassButtonClass } from '@/components/BackButton';
 import { useArtistIconColor } from '@/lib/usePageTint';
@@ -171,6 +172,8 @@ const context = {
 };
 
 beforeEach(() => {
+  localStorage.clear();
+  useHiddenPlaylists.setState({ hidden: [] });
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -473,6 +476,37 @@ describe('AlbumActions', () => {
     ) as HTMLButtonElement;
     act(() => removeRow.click());
     expect(mockRemoveAlbumDownloads).toHaveBeenCalledWith('Test Album', expect.any(Array));
+  });
+
+  it('excludes hidden playlists from Add to playlist, matching ids across the VL prefix', () => {
+    useHiddenPlaylists.setState({ hidden: ['youtube:VLPL_FAV'] });
+    act(() => {
+      root.render(
+        <AlbumActions
+          albumId="MPREb_123"
+          albumTitle="Test Album"
+          tracks={tracks}
+          context={context}
+          sort="default"
+          onChangeSort={() => {}}
+          searchOpen={false}
+          searchQuery=""
+          matchCount={2}
+          totalCount={2}
+          onOpenSearch={() => {}}
+          onSearchChange={() => {}}
+          onCloseSearch={() => {}}
+        />,
+      );
+    });
+    act(() => (host.querySelector('button[aria-label="More options for Test Album"]') as HTMLButtonElement).click());
+    const addItem = Array.from(document.body.querySelectorAll('[role="menuitem"]')).find((el) =>
+      el.textContent?.includes('Add to playlist'),
+    ) as HTMLButtonElement;
+    act(() => addItem.click());
+    const submenu = document.body.querySelector('[role="menu"]');
+    expect(submenu?.textContent).toContain('All playlists are hidden');
+    expect(submenu?.textContent).not.toContain('Favorites');
   });
 
   it('hides Add to playlist when signed out', () => {

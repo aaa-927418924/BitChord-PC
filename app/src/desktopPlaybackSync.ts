@@ -29,6 +29,7 @@ import {
 } from '@/state/player';
 import { toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
+import { isPlaylistHidden, useHiddenPlaylists } from '@/state/hiddenPlaylists';
 
 const SAVE_INTERVAL_MS = 5_000;
 const RESYNC_MIN_INTERVAL_MS = 5_000;
@@ -598,7 +599,10 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
 
       if (request.type === 'getPlaylists') {
         try {
-          const playlists = await fetchPlaylistOptions(videoId);
+          const hidden = useHiddenPlaylists.getState().hidden;
+          const playlists = (await fetchPlaylistOptions(videoId)).filter(
+            (playlist) => !isPlaylistHidden(hidden, 'youtube', playlist.playlistId),
+          );
           playbackApi.sendTrayRpcResult?.({ id: request.id, ok: true, playlists });
         } catch {
           playbackApi.sendTrayRpcResult?.({
