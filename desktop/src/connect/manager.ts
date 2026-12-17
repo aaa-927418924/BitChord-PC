@@ -32,6 +32,8 @@ import { greet, HandshakeError, Link, type Own } from './link';
  */
 
 const SCAN_MS = 12_000;
+/** When a paired phone is missing, redial sooner so foreground return recovers quickly. */
+const MISSING_SCAN_MS = 2_500;
 const NETWORK_POLL_MS = 4_000;
 
 interface Sealed {
@@ -80,7 +82,7 @@ export class ConnectManager {
   private pairingCancel: (() => void) | null = null;
   private scanning: Promise<void> | null = null;
   private scanAgain = false;
-  private scanTimer: ReturnType<typeof setInterval> | null = null;
+  private scanTimer: ReturnType<typeof setTimeout> | null = null;
   private netTimer: ReturnType<typeof setInterval> | null = null;
   private lastNetwork = '';
   private readonly dialling = new Set<string>();
@@ -98,7 +100,6 @@ export class ConnectManager {
   private run() {
     this.lastNetwork = networkSignature();
     this.scanSoon();
-    this.scanTimer ??= setInterval(() => this.scanSoon(), SCAN_MS);
     this.netTimer ??= setInterval(() => {
       const now = networkSignature();
       if (now !== this.lastNetwork) {
@@ -111,7 +112,7 @@ export class ConnectManager {
   }
 
   private halt() {
-    if (this.scanTimer) clearInterval(this.scanTimer);
+    if (this.scanTimer) clearTimeout(this.scanTimer);
     if (this.netTimer) clearInterval(this.netTimer);
     this.scanTimer = null;
     this.netTimer = null;
@@ -250,6 +251,10 @@ export class ConnectManager {
 
   private scanSoon() {
     if (!this.enabled) return;
+    if (this.scanTimer) {
+      clearTimeout(this.scanTimer);
+      this.scanTimer = null;
+    }
     if (this.scanning) {
       // A scan just started before the phone advertised (or before a page
       // opened): run one more as soon as it settles instead of dropping it.
@@ -259,9 +264,16 @@ export class ConnectManager {
     this.scanAgain = false;
     this.scanning = this.scan().finally(() => {
       this.scanning = null;
-      if (this.scanAgain && this.enabled) {
+      if (!this.enabled) return;
+      if (this.scanAgain) {
         this.scanAgain = false;
         this.scanSoon();
+      } else {
+        const missing = this.phones.some((phone) => !this.live.get(phone.id)?.link);
+        this.scanTimer = setTimeout(() => {
+          this.scanTimer = null;
+          this.scanSoon();
+        }, missing ? MISSING_SCAN_MS : SCAN_MS);
       }
     });
   }
@@ -416,7 +428,7 @@ export class ConnectManager {
         break;
     }
     this.emit({ kind: 'message', from: id, message });
-    if (message.t !== 'state' && message.t !== 'queue') this.changed();
+    if (message.t !== 'state' && message.t !== 'queue' && message.t !== 'sync') this.changed();
     else this.changedQuietly();
   }
 

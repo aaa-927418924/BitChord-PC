@@ -72,6 +72,10 @@ let windowStart = 0;
 /** How long a stopped active device stays selected before the picker goes back to none. */
 const ACTIVE_IDLE_MS = 15 * 60 * 1000;
 let activeIdleSince: number | null = null;
+/** A transfer in flight; no old active state may go out after its Load. */
+let switchingTo: string | null = null;
+/** Phones that asked to pause app-level sync while backgrounded. */
+const sleepingPeers = new Set<string>();
 
 // ---- Conversions -------------------------------------------------------------------------
 
@@ -154,6 +158,9 @@ function isRecentlyReleased(id: string) {
 
 const connected = () => useConnect.getState().snapshot?.devices.filter((d) => d.connected) ?? [];
 
+/** Connected peers still receiving app-level sync (not backgrounded). */
+const livePeers = () => connected().filter((d) => !sleepingPeers.has(d.id));
+
 /** Update one phone's cached state/queue without waiting for a manager snapshot. */
 function patchDevice(id: string, update: (device: ConnectDevice) => ConnectDevice) {
   useConnect.setState((s) =>
@@ -174,7 +181,7 @@ function sourceFields(id: string): Pick<State, 'sourceId' | 'sourceName' | 'sour
 }
 
 function relayToOthers(from: string, message: SessionMessage) {
-  for (const peer of connected()) if (peer.id !== from) void send(peer.id, message);
+  for (const peer of livePeers()) if (peer.id !== from) void send(peer.id, message);
 }
 
 function relayState(from: string, state: State) {
@@ -195,9 +202,9 @@ function relayQueue(from: string, queue: Queue) {
 /** The picker every phone sees: this computer plus the paired phones that are online. */
 let lastDevicesKey = '';
 
-function syncDevices() {
+function devicesMessage(): SessionMessage | null {
   const snapshot = useConnect.getState().snapshot;
-  if (!snapshot) return;
+  if (!snapshot) return null;
   const targets: ConnectTarget[] = [
     { id: snapshot.id, name: snapshot.name, platform: snapshot.platform, form: snapshot.form },
   ];
@@ -206,12 +213,47 @@ function syncDevices() {
       targets.push({ id: device.id, name: device.name, platform: device.platform, form: device.form });
     }
   }
-  const activeId = useConnect.getState().activeId;
-  const key = JSON.stringify({ targets, activeId });
-  if (key === lastDevicesKey) return;
+  return { t: 'devices', targets, activeId: useConnect.getState().activeId };
+}
+
+function syncDevices(force = false) {
+  const message = devicesMessage();
+  if (!message) return;
+  const key = JSON.stringify(message);
+  if (!force && key === lastDevicesKey) return;
   lastDevicesKey = key;
-  const message: SessionMessage = { t: 'devices', targets, activeId };
-  for (const peer of connected()) void send(peer.id, message);
+  for (const peer of livePeers()) void send(peer.id, message);
+}
+
+/** One immediate full snapshot for a phone returning from the background. */
+function sendSnapshotTo(id: string) {
+  const devices = devicesMessage();
+  if (devices) void send(id, devices);
+  const { remote } = useConnect.getState();
+  if (remote) {
+    const device = deviceOf(remote);
+    const fields = sourceFields(remote);
+    if (device?.state) {
+      void send(id, {
+        ...device.state,
+        sourceId: device.state.sourceId ?? fields.sourceId,
+        sourceName: device.state.sourceName ?? fields.sourceName,
+        sourcePlatform: device.state.sourcePlatform ?? fields.sourcePlatform,
+        sourceForm: device.state.sourceForm ?? fields.sourceForm,
+      });
+    }
+    if (device?.queue) void send(id, { ...device.queue, sourceId: device.queue.sourceId ?? remote });
+    return;
+  }
+  void send(id, snapshotState());
+  const { queue, index } = usePlayer.getState();
+  if (index < 0 || !queue[index]) return;
+  const window = windowOf(
+    queue.map((e) => e.track),
+    index,
+  );
+  const sourceId = useConnect.getState().snapshot?.id;
+  void send(id, { t: 'queue', tracks: window.tracks, index: window.index, sourceId });
 }
 
 // ---- This computer sending its music to a phone --------------------------------------------
@@ -220,6 +262,7 @@ function syncDevices() {
 export async function transferTo(id: string) {
   const device = deviceOf(id);
   if (!device?.connected) return;
+  if (switchingTo) return;
   const activeId = useConnect.getState().activeId;
   if (activeId === id) {
     syncDevices();
@@ -254,12 +297,29 @@ export async function transferTo(id: string) {
     repeat: activeState?.repeat ?? repeat,
     shuffle: activeState?.shuffle ?? shuffle,
   };
-  if (!(await send(id, load))) return toast(`Couldn’t reach ${device.name}`);
+  // Keep old active state from being published or relayed while the Load is
+  // in flight: the phone-originated `select` also produces a snapshot event,
+  // and an old active frame arriving after Load would make the new device
+  // start mirroring the old one again (a two-way remote deadlock).
+  switchingTo = id;
+  let sent = false;
+  try {
+    sent = await send(id, load);
+  } catch {
+    sent = false;
+  }
+  if (!sent) {
+    switchingTo = null;
+    toast(`Couldn’t reach ${device.name}`);
+    publish(true);
+    return;
+  }
   if (previous) releaseDevice(previous);
   servingFor = null;
   activeIdleSince = null;
   enterRemote(id);
   connectPlayer.pause();
+  switchingTo = null;
 }
 
 /** This computer's own settings while it mirrors a phone, to put back after. */
@@ -394,6 +454,7 @@ function activatePhone(from: string) {
 
 function handlePhoneState(from: string, state: State) {
   patchDevice(from, (d) => ({ ...d, state, stateAt: Date.now() }));
+  if (switchingTo || sleepingPeers.has(from)) return;
   const { activeId } = useConnect.getState();
   if (activeId === from) {
     if (state.playing) activeIdleSince = null;
@@ -416,6 +477,7 @@ function handlePhoneState(from: string, state: State) {
 
 function handlePhoneQueue(from: string, queue: Queue) {
   patchDevice(from, (d) => ({ ...d, queue }));
+  if (switchingTo || sleepingPeers.has(from)) return;
   onQueue(from, queue.tracks, queue.index);
   if (useConnect.getState().activeId === from) relayQueue(from, queue);
 }
@@ -595,6 +657,7 @@ function checkActiveIdle() {
 }
 
 function publish(force = false) {
+  if (switchingTo) return;
   checkActiveIdle();
   syncDevices();
   const snapshot = useConnect.getState().snapshot;
@@ -607,7 +670,7 @@ function publish(force = false) {
     }
   }
   if (useConnect.getState().remote) return;
-  const peers = connected();
+  const peers = livePeers();
   if (!peers.length) return;
   const now = Date.now();
   const state = snapshotState();
@@ -686,6 +749,9 @@ function sendReplayToNewPeers(snapshot: ConnectSnapshot) {
 
 function onEvent(event: ConnectEvent) {
   if (event.kind === 'snapshot') {
+    for (const id of [...sleepingPeers]) {
+      if (!event.snapshot.devices.some((d) => d.id === id && d.connected)) sleepingPeers.delete(id);
+    }
     const remote = useConnect.getState().remote;
     // The phone this computer was the remote of left the network: the music
     // stays where it was, and this computer stops pretending to drive it.
@@ -694,6 +760,7 @@ function onEvent(event: ConnectEvent) {
     useConnect.setState({ snapshot: event.snapshot });
     if (servingFor && !event.snapshot.devices.some((d) => d.id === servingFor && d.connected)) servingFor = null;
     sendReplayToNewPeers(event.snapshot);
+    if (switchingTo) return;
     const active = useConnect.getState().remote;
     if (active) {
       const device = deviceOf(active);
@@ -710,6 +777,14 @@ function onEvent(event: ConnectEvent) {
   if (message.t === 'state') return handlePhoneState(from, message);
   if (message.t === 'queue') return handlePhoneQueue(from, message);
   switch (message.t) {
+    case 'sync':
+      if (message.active) {
+        sleepingPeers.delete(from);
+        sendSnapshotTo(from);
+      } else {
+        sleepingPeers.add(from);
+      }
+      return;
     case 'load':
       return onLoad(from, message);
     case 'control':
@@ -807,6 +882,8 @@ export function startConnect(): () => void {
   const api = desktop?.connect;
   if (!api) return () => {};
   replaySentTo.clear();
+  sleepingPeers.clear();
+  switchingTo = null;
   void api.snapshot().then((snapshot) => {
     if (!snapshot) return;
     const { status, nowPlaying } = usePlayer.getState();
@@ -820,7 +897,7 @@ export function startConnect(): () => void {
   // A star tapped here repaints the phone's at once.
   const offLike = onLocalLike((id, liked) => {
     if (!isPortable(id)) return;
-    for (const peer of connected()) void send(peer.id, { t: 'favorite', id, liked });
+    for (const peer of livePeers()) void send(peer.id, { t: 'favorite', id, liked });
   });
   setPeerLyrics(askPhoneForLyrics);
   const timer = setInterval(() => publish(false), PUBLISH_TICK_MS);
@@ -836,7 +913,7 @@ export function startConnect(): () => void {
     replayTimer = setTimeout(() => {
       replayTimer = null;
       const snapshot = replaySyncMessage();
-      for (const peer of connected()) void send(peer.id, snapshot);
+      for (const peer of livePeers()) void send(peer.id, snapshot);
     }, 1500);
   };
   const unsubscribeReplay = useLocalListeningRevision.subscribe((s, before) => {

@@ -59,6 +59,16 @@ export interface Pong {
   at: number;
 }
 
+/**
+ * Phone → computer foreground/background notice. `active: false` stops
+ * app-level sync to that phone while it is in the background; `active: true`
+ * asks the hub for an immediate full snapshot.
+ */
+export interface Sync {
+  t: 'sync';
+  active: boolean;
+}
+
 /** A track either side can play; `id` is a YouTube video id when the desktop is to play it. */
 export interface ConnectTrack {
   id: string;
@@ -261,6 +271,7 @@ export type SessionMessage =
   | ConnectError
   | Ping
   | Pong
+  | Sync
   | State
   | Queue
   | Load
