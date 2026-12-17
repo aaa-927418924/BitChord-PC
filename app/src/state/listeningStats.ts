@@ -6,6 +6,7 @@ import {
   removeTrackFromListening,
   type ListeningData,
 } from '@/lib/replay';
+import { isOnline, watchConnectivity } from '@/lib/connectivity';
 import { getAudio, usePlayer } from '@/state/player';
 
 export const LISTENING_STATS_KEY = 'bitchord:listening-stats';
@@ -63,6 +64,12 @@ export function saveListeningData(force = false): void {
 
 function tick(): void {
   const nowMs = Date.now();
+  if (!isOnline()) {
+    // Offline playback is never counted; coming back online starts fresh.
+    session = null;
+    lastTickAt = 0;
+    return;
+  }
   const deltaMs = lastTickAt ? Math.min(Math.max(nowMs - lastTickAt, 0), 4000) : 0;
   lastTickAt = nowMs;
 
@@ -141,6 +148,11 @@ export function startListeningStats(): () => void {
   loadListeningData();
   lastTickAt = 0;
   session = null;
+  const stopConnectivity = watchConnectivity((online) => {
+    session = null;
+    lastTickAt = 0;
+    if (!online) saveListeningData(true);
+  });
   const timer = setInterval(tick, TICK_MS);
   const flush = () => saveListeningData(true);
   const onVisibility = () => {
@@ -150,6 +162,7 @@ export function startListeningStats(): () => void {
   document.addEventListener('visibilitychange', onVisibility);
   return () => {
     clearInterval(timer);
+    stopConnectivity();
     window.removeEventListener('pagehide', flush);
     document.removeEventListener('visibilitychange', onVisibility);
     flush();

@@ -7,6 +7,7 @@ import { ensureYtAuth } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import { getAudio, isRestoredPlayback, onTrackEnded, usePlayer } from '@/state/player';
 import { getActiveExclusivePlayheadSec } from '@/playback/exclusiveTransport';
+import { isOnline } from '@/lib/connectivity';
 import { getSignedInnertube } from './youtube/innertube';
 import { trackLog } from './trackLog';
 
@@ -54,12 +55,19 @@ interface Session {
   videoId: string;
   cpn: string;
   tracking: Tracking;
+  /** Position when this online stretch began; reported times are relative to it. */
+  baseSec: number;
   /** Seconds already reported, and the most a report in flight will cover. */
   reported: number;
   flushingTo: number;
   atrSent: boolean;
   /** The furthest point heard, for the closing report. */
   heard: number;
+}
+
+interface Opening {
+  videoId: string;
+  baseSec: number;
 }
 
 const newCpn = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => CPN_ALPHABET[b & 63]).join('');
@@ -147,22 +155,23 @@ async function ping(url: string): Promise<number> {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let session: Session | null = null;
-let opening: string | null = null;
+let opening: Opening | null = null;
 
-async function open(videoId: string): Promise<void> {
+async function open(request: Opening): Promise<void> {
+  const { videoId, baseSec } = request;
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
-    if (opening !== videoId) return;
+    if (opening !== request) return;
     try {
       const tracking = await fetchTracking(videoId);
-      if (!tracking || opening !== videoId) return;
+      if (!tracking || opening !== request) return;
       const cpn = newCpn();
       const playbackUrl = await statsUrl(tracking.playback, cpn);
-      if (opening !== videoId || usePlayer.getState().status !== 'playing' || getAudio()?.ended || isRestoredPlayback()) {
+      if (opening !== request || usePlayer.getState().status !== 'playing' || getAudio()?.ended || isRestoredPlayback()) {
         return;
       }
       const status = await ping(playbackUrl);
-      if (opening !== videoId) return;
-      session = { videoId, cpn, tracking, reported: 0, flushingTo: 0, atrSent: false, heard: 0 };
+      if (opening !== request) return;
+      session = { videoId, cpn, tracking, baseSec, reported: 0, flushingTo: 0, atrSent: false, heard: 0 };
       trackLog.i(`history: play registered for ${videoId} (HTTP ${status})`);
       // Recently Played on Home reads that history.
       setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] }), 3_000);
@@ -172,6 +181,11 @@ async function open(videoId: string): Promise<void> {
       if (attempt < OPEN_ATTEMPTS) await sleep(OPEN_RETRY_MS);
     }
   }
+}
+
+/** Playback position relative to when this online stretch began. */
+function heardSince(session: Session, position: number): number {
+  return Math.max(0, position - session.baseSec);
 }
 
 async function flush(target: Session, seconds: number, final = false): Promise<void> {
@@ -206,12 +220,18 @@ function close(): void {
 function sample(): void {
   const { nowPlaying, status } = usePlayer.getState();
   const videoId = nowPlaying?.videoId ?? null;
+  if (!isOnline()) {
+    // Offline plays are never registered, and nothing is queued for later.
+    session = null;
+    opening = null;
+    return;
+  }
   if (session && session.videoId !== videoId) close();
   if (!videoId) return;
   if (status === 'paused') {
     if (session && session.videoId === videoId) {
       const sec = readSec();
-      if (sec !== undefined) session.heard = Math.max(session.heard, sec);
+      if (sec !== undefined) session.heard = Math.max(session.heard, heardSince(session, sec));
       void flush(session, session.heard);
     }
     return;
@@ -221,30 +241,32 @@ function sample(): void {
   if (!session) {
     const currentAudio = getAudio();
     if (currentAudio?.ended || isRestoredPlayback()) return;
-    if (opening === videoId || !VIDEO_ID.test(videoId)) return;
+    if (opening || !VIDEO_ID.test(videoId)) return;
     if (!useHistorySettings.getState().share || !extensionSupportsStats()) return;
-    opening = videoId;
+    const request: Opening = { videoId, baseSec: readSec() ?? 0 };
+    opening = request;
     void ensureYtAuth()
-      .then((auth) => (auth.signedIn ? open(videoId) : undefined))
+      .then((auth) => (auth.signedIn ? open(request) : undefined))
       .catch(() => undefined)
       .finally(() => {
-        if (opening === videoId) opening = null;
+        if (opening === request) opening = null;
       });
     return;
   }
 
   const position = readSec();
   if (position === undefined) return;
-  session.heard = Math.max(session.heard, position);
   const current = session;
-  if (!current.atrSent && position >= current.tracking.atrAfterSec && current.tracking.atr) {
+  const heard = heardSince(current, position);
+  current.heard = Math.max(current.heard, heard);
+  if (!current.atrSent && heard >= current.tracking.atrAfterSec && current.tracking.atr) {
     current.atrSent = true;
     // Its base URL already carries ver, c and cver; it goes as it is, with the nonce.
     void statsUrl(current.tracking.atr, current.cpn, {}, true)
       .then(ping)
       .catch((error: unknown) => trackLog.w(`history: atr for ${current.videoId} failed: ${String(error)}`));
   }
-  if (position - Math.max(current.reported, current.flushingTo) >= REPORT_INTERVAL_SEC) void flush(current, position);
+  if (heard - Math.max(current.reported, current.flushingTo) >= REPORT_INTERVAL_SEC) void flush(current, heard);
 }
 
 /** Runs for the app's lifetime (AppShell). */
@@ -263,17 +285,32 @@ export function startHistoryReporting(): () => void {
   // loop keeps the same video, so it is only a new play this way, and the queue's last song
   // gets its closing report instead of reading as abandoned at the last 30 s sample.
   const offEnded = onTrackEnded(() => {
+    if (!isOnline()) {
+      session = null;
+      opening = null;
+      return;
+    }
     const sec = readSec();
-    if (session && sec !== undefined) session.heard = Math.max(session.heard, sec);
+    if (session && sec !== undefined) session.heard = Math.max(session.heard, heardSince(session, sec));
     close();
   });
   const timer = setInterval(sample, SAMPLE_MS);
   const onHide = () => {
+    if (!isOnline()) {
+      session = null;
+      opening = null;
+      return;
+    }
     if (document.visibilityState === 'hidden' && session) void flush(session, session.heard);
   };
   const onUnload = () => {
+    if (!isOnline()) {
+      session = null;
+      opening = null;
+      return;
+    }
     const sec = readSec();
-    if (session && sec !== undefined) session.heard = Math.max(session.heard, sec);
+    if (session && sec !== undefined) session.heard = Math.max(session.heard, heardSince(session, sec));
     close();
   };
   document.addEventListener('visibilitychange', onHide);

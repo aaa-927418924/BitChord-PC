@@ -55,9 +55,11 @@ interface ConnectState {
   snapshot: ConnectSnapshot | null;
   /** The phone this computer is the remote of; null while it plays here. */
   remote: string | null;
+  /** The hub's active device: a phone id, this computer's id, or null when none is chosen. */
+  activeId: string | null;
 }
 
-export const useConnect = create<ConnectState>()(() => ({ snapshot: null, remote: null }));
+export const useConnect = create<ConnectState>()(() => ({ snapshot: null, remote: null, activeId: null }));
 
 export const connectAvailable = () => !!desktop?.connect;
 
@@ -67,6 +69,9 @@ const PHONE_SOURCE = (name: string): QueueSource => ({ title: `From ${name}`, ty
 let servingFor: string | null = null;
 /** Where the last Queue published starts in the local queue. */
 let windowStart = 0;
+/** How long a stopped active device stays selected before the picker goes back to none. */
+const ACTIVE_IDLE_MS = 15 * 60 * 1000;
+let activeIdleSince: number | null = null;
 
 // ---- Conversions -------------------------------------------------------------------------
 
@@ -201,7 +206,7 @@ function syncDevices() {
       targets.push({ id: device.id, name: device.name, platform: device.platform, form: device.form });
     }
   }
-  const activeId = useConnect.getState().remote ?? snapshot.id;
+  const activeId = useConnect.getState().activeId;
   const key = JSON.stringify({ targets, activeId });
   if (key === lastDevicesKey) return;
   lastDevicesKey = key;
@@ -215,20 +220,19 @@ function syncDevices() {
 export async function transferTo(id: string) {
   const device = deviceOf(id);
   if (!device?.connected) return;
-  const previous = useConnect.getState().remote;
-  if (previous === id) {
+  const activeId = useConnect.getState().activeId;
+  if (activeId === id) {
     syncDevices();
     return;
   }
-  const { queue, index, status, repeat, shuffle } = usePlayer.getState();
+  const previous = useConnect.getState().remote;
+  const { queue, index, repeat, shuffle } = usePlayer.getState();
   const activeDevice = deviceOf(previous);
   const activeState = activeDevice?.state;
-  const playing = activeState
-    ? activeState.playing || !!activeState.buffering
-    : status === 'playing' || status === 'loading' || status === 'buffering';
   if (index < 0 || !queue[index]) {
     if (previous) releaseDevice(previous);
     servingFor = null;
+    activeIdleSince = null;
     enterRemote(id);
     if (!previous) connectPlayer.pause();
     return;
@@ -245,13 +249,15 @@ export async function transferTo(id: string) {
     tracks,
     index: at,
     positionMs,
-    playing,
+    // Picking a device moves the session there and continues from its place.
+    playing: true,
     repeat: activeState?.repeat ?? repeat,
     shuffle: activeState?.shuffle ?? shuffle,
   };
   if (!(await send(id, load))) return toast(`Couldn’t reach ${device.name}`);
   if (previous) releaseDevice(previous);
   servingFor = null;
+  activeIdleSince = null;
   enterRemote(id);
   connectPlayer.pause();
 }
@@ -264,7 +270,8 @@ function enterRemote(id: string) {
     const { volume, muted, repeat, shuffle } = usePlayer.getState();
     localSettings = { volume, muted, repeat, shuffle };
   }
-  useConnect.setState({ remote: id });
+  activeIdleSince = null;
+  useConnect.setState({ remote: id, activeId: id });
   mirror(id);
   syncDevices();
 }
@@ -273,12 +280,15 @@ function enterRemote(id: string) {
  * Stops being a phone's remote. The phone's queue is put on this computer at
  * the phone's place either way, so the player is never left showing a track
  * its audio isn't holding; [play] starts it (the listener chose this computer).
+ * When [becomeLocal] is false the active device goes back to none.
  */
-function leaveRemote(play: boolean) {
+function leaveRemote(play: boolean, becomeLocal = true) {
   const id = useConnect.getState().remote;
   if (!id) return;
+  const snapshot = useConnect.getState().snapshot;
   const device = deviceOf(id);
-  useConnect.setState({ remote: null });
+  activeIdleSince = null;
+  useConnect.setState({ remote: null, activeId: becomeLocal ? snapshot?.id ?? null : null });
   syncDevices();
   if (localSettings) connectPlayer.restoreSettings(localSettings);
   localSettings = null;
@@ -296,6 +306,15 @@ function leaveRemote(play: boolean) {
   void connectPlayer
     .load(tracks.map(toTrack), index, positionMsOf(device) / 1000, play, PHONE_SOURCE(device.name))
     .then(() => publish(true));
+}
+
+/** Resume the local paused track — picking this computer continues from here. */
+function resumeLocalPlayback() {
+  const player = usePlayer.getState();
+  if (!player.nowPlaying) return;
+  if (player.status === 'playing' || player.status === 'loading' || player.status === 'buffering') return;
+  player.togglePlay();
+  setTimeout(() => publish(true), 80);
 }
 
 /** Shows the phone's playback on this computer's player. */
@@ -329,12 +348,23 @@ function mirror(id: string) {
   });
 }
 
-/** The music back on this computer, at the phone's place. */
+/** The music back on this computer, at the phone's place (or the paused session after none). */
 export function takeBack() {
-  const id = useConnect.getState().remote;
-  if (!id) return;
-  releaseDevice(id);
-  leaveRemote(deviceOf(id)?.state?.playing ?? true);
+  const snapshot = useConnect.getState().snapshot;
+  if (!snapshot) return;
+  const { activeId, remote } = useConnect.getState();
+  if (activeId === snapshot.id) return;
+  if (remote) {
+    releaseDevice(remote);
+    leaveRemote(true, true);
+    return;
+  }
+  // Active went back to none: this computer still holds the paused session.
+  activeIdleSince = null;
+  useConnect.setState({ activeId: snapshot.id });
+  syncDevices();
+  resumeLocalPlayback();
+  publish(true);
 }
 
 /** A Control to the phone this computer is the remote of. */
@@ -351,49 +381,54 @@ function windowOf(tracks: Track[], index: number): { tracks: ConnectTrack[]; ind
 
 // ---- A phone sending its music here ------------------------------------------------------------
 
-/** A phone started playing itself: make it the active speaker, pausing this computer. */
+/** A phone started playing itself while no device is active. */
 function activatePhone(from: string) {
-  const previous = useConnect.getState().remote;
-  if (previous === from) return;
-  if (previous) releaseDevice(previous);
+  const { activeId, remote } = useConnect.getState();
+  if (activeId === from) return;
+  if (remote && remote !== from) releaseDevice(remote);
   servingFor = null;
+  activeIdleSince = null;
   enterRemote(from);
-  if (!previous) connectPlayer.pause();
+  connectPlayer.pause();
 }
 
 function handlePhoneState(from: string, state: State) {
   patchDevice(from, (d) => ({ ...d, state, stateAt: Date.now() }));
-  const previous = useConnect.getState().remote;
-  if (state.active) {
-    if (previous !== from) {
-      if (isRecentlyReleased(from)) return;
-      activatePhone(from);
-      const queue = deviceOf(from)?.queue;
-      if (queue) relayQueue(from, queue);
-    } else {
-      mirror(from);
-    }
-    relayState(from, state);
-    syncDevices();
-  } else if (previous === from) {
+  const { activeId } = useConnect.getState();
+  if (activeId === from) {
+    if (state.playing) activeIdleSince = null;
+    else if (activeIdleSince === null) activeIdleSince = Date.now();
     mirror(from);
     relayState(from, state);
+    syncDevices();
+    return;
+  }
+  // Only when no device is chosen does actually starting playback claim it.
+  // Opening the app or publishing a restored paused track must not switch.
+  if (activeId === null && state.playing && !isRecentlyReleased(from)) {
+    activatePhone(from);
+    const queue = deviceOf(from)?.queue;
+    if (queue) relayQueue(from, queue);
+    relayState(from, state);
+    syncDevices();
   }
 }
 
 function handlePhoneQueue(from: string, queue: Queue) {
   patchDevice(from, (d) => ({ ...d, queue }));
   onQueue(from, queue.tracks, queue.index);
-  if (useConnect.getState().remote === from) relayQueue(from, queue);
+  if (useConnect.getState().activeId === from) relayQueue(from, queue);
 }
 
 function onLoad(from: string, load: Load) {
-  const activePhone = useConnect.getState().remote;
-  if (activePhone) {
+  const { activeId, remote } = useConnect.getState();
+  const snapshot = useConnect.getState().snapshot;
+  if (remote) {
     // A remote phone picked music while another phone is the speaker.
-    if (activePhone !== from) void send(activePhone, load);
+    if (remote !== from) void send(remote, load);
     return;
   }
+  if (!snapshot || activeId !== snapshot.id) return;
   const device = deviceOf(from);
   const { tracks, index } = portable(load.tracks, load.index);
   if (index < 0) {
@@ -410,12 +445,14 @@ function onLoad(from: string, load: Load) {
 }
 
 function onControl(from: string, message: Control) {
-  const activePhone = useConnect.getState().remote;
-  if (activePhone) {
+  const { activeId, remote } = useConnect.getState();
+  const snapshot = useConnect.getState().snapshot;
+  if (remote) {
     // The controls of a phone that is not the speaker belong to the speaker.
-    if (activePhone !== from) void send(activePhone, message);
+    if (remote !== from) void send(remote, message);
     return;
   }
+  if (!snapshot || activeId !== snapshot.id) return;
   const player = usePlayer.getState();
   switch (message.action) {
     case 'play':
@@ -460,8 +497,7 @@ function onSelect(_from: string, targetId: string) {
   const snapshot = useConnect.getState().snapshot;
   if (!snapshot) return;
   if (targetId === snapshot.id) {
-    if (useConnect.getState().remote) takeBack();
-    else publish(true);
+    takeBack();
     return;
   }
   const target = snapshot.devices.find((d) => d.id === targetId && d.paired && d.connected);
@@ -490,14 +526,14 @@ let lastQueueIndex = -1;
 
 function snapshotState(): State {
   const { nowPlaying, status, volume, muted, repeat, shuffle } = usePlayer.getState();
-  const remote = useConnect.getState().remote;
   const snapshot = useConnect.getState().snapshot;
+  const localActive = !!snapshot && useConnect.getState().activeId === snapshot.id;
   const head = getPlayhead();
   return {
     t: 'state',
-    active: !remote && !!nowPlaying,
-    playing: !remote && (status === 'playing' || status === 'loading' || status === 'buffering'),
-    buffering: status === 'loading' || status === 'buffering',
+    active: localActive && !!nowPlaying,
+    playing: localActive && (status === 'playing' || status === 'loading' || status === 'buffering'),
+    buffering: localActive && (status === 'loading' || status === 'buffering'),
     ended: false,
     track: nowPlaying
       ? {
@@ -513,7 +549,7 @@ function snapshotState(): State {
     volume: muted ? 0 : volume,
     repeat: repeat as Repeat,
     shuffle,
-    rate: remote ? 1 : (getAudio()?.playbackRate ?? 1),
+    rate: localActive ? (getAudio()?.playbackRate ?? 1) : 1,
     sourceId: snapshot?.id,
     sourceName: snapshot?.name,
     sourcePlatform: snapshot?.platform,
@@ -525,8 +561,51 @@ function snapshotState(): State {
 const PUBLISH_TICK_MS = 250;
 const DRIFT_MS = 250;
 
+/** After fifteen quiet minutes the active device goes back to none. */
+function checkActiveIdle() {
+  const snapshot = useConnect.getState().snapshot;
+  const { activeId, remote } = useConnect.getState();
+  if (!snapshot || activeId === null) {
+    activeIdleSince = null;
+    return;
+  }
+  let playing = true;
+  if (activeId === snapshot.id) {
+    const { status } = usePlayer.getState();
+    playing = status === 'playing' || status === 'loading' || status === 'buffering';
+  } else if (remote === activeId) {
+    playing = !!deviceOf(activeId)?.state?.playing;
+  }
+  if (playing) {
+    activeIdleSince = null;
+    return;
+  }
+  if (activeIdleSince === null) {
+    activeIdleSince = Date.now();
+    return;
+  }
+  if (Date.now() - activeIdleSince < ACTIVE_IDLE_MS) return;
+  activeIdleSince = null;
+  if (activeId === snapshot.id) {
+    useConnect.setState({ activeId: null });
+    syncDevices();
+  } else if (remote === activeId) {
+    leaveRemote(false, false);
+  }
+}
+
 function publish(force = false) {
+  checkActiveIdle();
   syncDevices();
+  const snapshot = useConnect.getState().snapshot;
+  if (snapshot && useConnect.getState().activeId === null) {
+    const { status, nowPlaying } = usePlayer.getState();
+    if (nowPlaying && (status === 'playing' || status === 'loading' || status === 'buffering')) {
+      activeIdleSince = null;
+      useConnect.setState({ activeId: snapshot.id });
+      syncDevices();
+    }
+  }
   if (useConnect.getState().remote) return;
   const peers = connected();
   if (!peers.length) return;
@@ -611,7 +690,7 @@ function onEvent(event: ConnectEvent) {
     // The phone this computer was the remote of left the network: the music
     // stays where it was, and this computer stops pretending to drive it.
     const stillThere = !remote || event.snapshot.devices.some((d) => d.id === remote && d.connected);
-    if (!stillThere) leaveRemote(false);
+    if (!stillThere) leaveRemote(false, false);
     useConnect.setState({ snapshot: event.snapshot });
     if (servingFor && !event.snapshot.devices.some((d) => d.id === servingFor && d.connected)) servingFor = null;
     sendReplayToNewPeers(event.snapshot);
@@ -657,9 +736,10 @@ function onEvent(event: ConnectEvent) {
       return;
     case 'error':
       if (message.code === 'unplayable' && useConnect.getState().remote === from) {
-        useConnect.setState({ remote: null });
+        useConnect.setState({ remote: null, activeId: null });
         if (localSettings) connectPlayer.restoreSettings(localSettings);
         localSettings = null;
+        syncDevices();
         toast(`That track can’t play on ${deviceOf(from)?.name ?? 'the phone'}`);
       }
       return;
@@ -729,7 +809,9 @@ export function startConnect(): () => void {
   replaySentTo.clear();
   void api.snapshot().then((snapshot) => {
     if (!snapshot) return;
-    useConnect.setState({ snapshot });
+    const { status, nowPlaying } = usePlayer.getState();
+    const playing = !!nowPlaying && (status === 'playing' || status === 'loading' || status === 'buffering');
+    useConnect.setState({ snapshot, activeId: playing ? snapshot.id : null });
     sendReplayToNewPeers(snapshot);
     syncDevices();
     publish(true);

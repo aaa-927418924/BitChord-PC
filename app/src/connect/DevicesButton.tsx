@@ -40,7 +40,7 @@ export function DevicesButton({ className }: { className: string }) {
 function DevicesPanel({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate();
   const snapshot = useConnect((s) => s.snapshot);
-  const remote = useConnect((s) => s.remote);
+  const activeId = useConnect((s) => s.activeId);
   // Look again each time it opens: a phone that just joined shows up while it is open.
   useEffect(() => void rescan(), []);
   const devices = snapshot?.devices ?? [];
@@ -56,7 +56,7 @@ function DevicesPanel({ onDone }: { onDone: () => void }) {
         icon={snapshot?.form === 'desktop' ? <MonitorSmartphone size={18} /> : <Laptop size={18} />}
         title="This computer"
         subtitle={snapshot?.name}
-        active={!remote}
+        active={activeId === snapshot?.id}
         onClick={() => {
           takeBack();
           onDone();
@@ -68,10 +68,10 @@ function DevicesPanel({ onDone }: { onDone: () => void }) {
           key={d.id}
           icon={iconOf(d)}
           title={d.name}
-          subtitle={subtitleOf(d, remote === d.id)}
-          active={remote === d.id}
+          subtitle={subtitleOf(d, activeId === d.id)}
+          active={activeId === d.id}
           onClick={() => {
-            if (remote !== d.id) void transferTo(d.id);
+            if (activeId !== d.id) void transferTo(d.id);
             onDone();
           }}
         />

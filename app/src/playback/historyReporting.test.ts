@@ -6,6 +6,8 @@ const pings: string[] = [];
 const ended = new Set<() => void>();
 const audio: { currentTime: number; ended?: boolean } = { currentTime: 0, ended: false };
 let restoredPlayback = false;
+const net = vi.hoisted(() => ({ online: true }));
+vi.mock('@/lib/connectivity', () => ({ isOnline: () => net.online }));
 const player = create<{ nowPlaying: { videoId: string } | null; status: string }>()(() => ({ nowPlaying: null, status: 'idle' }));
 
 vi.mock('@/state/player', () => ({
@@ -59,6 +61,7 @@ describe('history reporting', () => {
     audio.currentTime = 0;
     audio.ended = false;
     restoredPlayback = false;
+    net.online = true;
     player.setState({ nowPlaying: null, status: 'idle' });
   });
 
@@ -104,5 +107,55 @@ describe('history reporting', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(playbacks()).toBe(0);
+  });
+
+  it('does not register offline plays, and only reports time after reconnecting', async () => {
+    vi.useFakeTimers();
+    try {
+      net.online = false;
+      stop = startHistoryReporting();
+      player.setState({ nowPlaying: { videoId: 'abcdefghijk' }, status: 'playing' });
+      audio.currentTime = 180;
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(pings).toHaveLength(0);
+
+      net.online = true;
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(playbacks()).toBe(1);
+
+      // Thirty more seconds online: the report counts only that online time,
+      // not the 180 seconds heard while offline.
+      audio.currentTime = 210;
+      ended.forEach((listener) => listener());
+      await vi.advanceTimersByTimeAsync(100);
+      const watchtime = pings.filter((u) => u.includes('/watchtime'));
+      expect(watchtime.some((u) => u.includes('et=30') && u.includes('final=1'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards the current play when connectivity drops mid-song', async () => {
+    vi.useFakeTimers();
+    try {
+      stop = startHistoryReporting();
+      player.setState({ nowPlaying: { videoId: 'abcdefghijk' }, status: 'playing' });
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(playbacks()).toBe(1);
+      audio.currentTime = 30;
+      await vi.advanceTimersByTimeAsync(5_000);
+      net.online = false;
+      audio.currentTime = 120;
+      await vi.advanceTimersByTimeAsync(11_000);
+      // No new pings while offline, and the offline stretch isn't sent later.
+      const before = pings.length;
+      net.online = true;
+      audio.currentTime = 180;
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(playbacks()).toBe(2);
+      expect(pings.slice(before).some((u) => /et=1[2-9]\d/.test(u))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
