@@ -145,7 +145,15 @@ export class ConnectManager {
         addons: entry?.addons ?? null,
       };
     });
-    return { enabled: this.enabled, name: this.own().name, form: this.own().form as DeviceForm, devices, pairing: this.pairing };
+    return {
+      id: this.own().id,
+      platform: this.own().platform,
+      enabled: this.enabled,
+      name: this.own().name,
+      form: this.own().form as DeviceForm,
+      devices,
+      pairing: this.pairing,
+    };
   }
 
   set(change: { enabled?: boolean; name?: string | null; form?: DeviceForm }) {

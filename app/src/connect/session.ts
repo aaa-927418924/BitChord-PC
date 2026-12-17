@@ -7,10 +7,12 @@ import {
   type ConnectDevice,
   type ConnectEvent,
   type ConnectSnapshot,
+  type ConnectTarget,
   type ConnectTrack,
   type Control,
   type Load,
   type LyricsAnswer,
+  type Queue,
   type WireLyricLine,
   type Repeat,
   type SessionMessage,
@@ -128,33 +130,130 @@ function send(id: string, message: SessionMessage) {
   return desktop?.connect?.send(id, message) ?? Promise.resolve(false);
 }
 
+/** A freshly taken-back phone can still have one old active state in flight. */
+const releaseGrace = new Map<string, number>();
+const RELEASE_GRACE_MS = 3000;
+
+function releaseDevice(id: string) {
+  releaseGrace.set(id, Date.now());
+  void send(id, { t: 'release', stop: true });
+}
+
+function isRecentlyReleased(id: string) {
+  const at = releaseGrace.get(id);
+  if (at === undefined) return false;
+  if (Date.now() - at <= RELEASE_GRACE_MS) return true;
+  releaseGrace.delete(id);
+  return false;
+}
+
 const connected = () => useConnect.getState().snapshot?.devices.filter((d) => d.connected) ?? [];
+
+/** Update one phone's cached state/queue without waiting for a manager snapshot. */
+function patchDevice(id: string, update: (device: ConnectDevice) => ConnectDevice) {
+  useConnect.setState((s) =>
+    s.snapshot
+      ? { snapshot: { ...s.snapshot, devices: s.snapshot.devices.map((d) => (d.id === id ? update(d) : d)) } }
+      : s,
+  );
+}
+
+/** Where a state/queue frame came from, for phones that receive a relayed copy. */
+function sourceFields(id: string): Pick<State, 'sourceId' | 'sourceName' | 'sourcePlatform' | 'sourceForm'> {
+  const snapshot = useConnect.getState().snapshot;
+  if (snapshot?.id === id) {
+    return { sourceId: id, sourceName: snapshot.name, sourcePlatform: snapshot.platform, sourceForm: snapshot.form };
+  }
+  const device = snapshot?.devices.find((d) => d.id === id);
+  return { sourceId: id, sourceName: device?.name, sourcePlatform: device?.platform, sourceForm: device?.form };
+}
+
+function relayToOthers(from: string, message: SessionMessage) {
+  for (const peer of connected()) if (peer.id !== from) void send(peer.id, message);
+}
+
+function relayState(from: string, state: State) {
+  const fields = sourceFields(from);
+  relayToOthers(from, {
+    ...state,
+    sourceId: state.sourceId ?? fields.sourceId,
+    sourceName: state.sourceName ?? fields.sourceName,
+    sourcePlatform: state.sourcePlatform ?? fields.sourcePlatform,
+    sourceForm: state.sourceForm ?? fields.sourceForm,
+  });
+}
+
+function relayQueue(from: string, queue: Queue) {
+  relayToOthers(from, { ...queue, sourceId: queue.sourceId ?? from });
+}
+
+/** The picker every phone sees: this computer plus the paired phones that are online. */
+let lastDevicesKey = '';
+
+function syncDevices() {
+  const snapshot = useConnect.getState().snapshot;
+  if (!snapshot) return;
+  const targets: ConnectTarget[] = [
+    { id: snapshot.id, name: snapshot.name, platform: snapshot.platform, form: snapshot.form },
+  ];
+  for (const device of snapshot.devices) {
+    if (device.paired && device.connected) {
+      targets.push({ id: device.id, name: device.name, platform: device.platform, form: device.form });
+    }
+  }
+  const activeId = useConnect.getState().remote ?? snapshot.id;
+  const key = JSON.stringify({ targets, activeId });
+  if (key === lastDevicesKey) return;
+  lastDevicesKey = key;
+  const message: SessionMessage = { t: 'devices', targets, activeId };
+  for (const peer of connected()) void send(peer.id, message);
+}
 
 // ---- This computer sending its music to a phone --------------------------------------------
 
-/** Hands what plays here to [id] and becomes its remote. */
+/** Hands what plays here (or on the active phone) to [id] and becomes its remote. */
 export async function transferTo(id: string) {
-  const { queue, index, status, repeat } = usePlayer.getState();
   const device = deviceOf(id);
   if (!device?.connected) return;
-  if (index < 0 || !queue[index]) {
-    // Nothing here to send: just become its remote.
-    enterRemote(id);
+  const previous = useConnect.getState().remote;
+  if (previous === id) {
+    syncDevices();
     return;
   }
-  const { tracks, index: at } = windowOf(queue.map((e) => e.track), index);
+  const { queue, index, status, repeat, shuffle } = usePlayer.getState();
+  const activeDevice = deviceOf(previous);
+  const activeState = activeDevice?.state;
+  const playing = activeState
+    ? activeState.playing || !!activeState.buffering
+    : status === 'playing' || status === 'loading' || status === 'buffering';
+  if (index < 0 || !queue[index]) {
+    if (previous) releaseDevice(previous);
+    servingFor = null;
+    enterRemote(id);
+    if (!previous) connectPlayer.pause();
+    return;
+  }
+  const { tracks, index: at } = windowOf(
+    queue.map((e) => e.track),
+    index,
+  );
+  const positionMs = activeDevice?.state
+    ? positionMsOf(activeDevice)
+    : Math.round((getPlayhead()?.sec ?? 0) * 1000);
   const load: Load = {
     t: 'load',
     tracks,
     index: at,
-    positionMs: Math.round((getPlayhead()?.sec ?? 0) * 1000),
-    playing: status === 'playing' || status === 'loading' || status === 'buffering',
-    repeat,
+    positionMs,
+    playing,
+    repeat: activeState?.repeat ?? repeat,
+    shuffle: activeState?.shuffle ?? shuffle,
   };
   if (!(await send(id, load))) return toast(`Couldn’t reach ${device.name}`);
-  connectPlayer.pause();
+  if (previous) releaseDevice(previous);
   servingFor = null;
   enterRemote(id);
+  connectPlayer.pause();
 }
 
 /** This computer's own settings while it mirrors a phone, to put back after. */
@@ -167,6 +266,7 @@ function enterRemote(id: string) {
   }
   useConnect.setState({ remote: id });
   mirror(id);
+  syncDevices();
 }
 
 /**
@@ -179,16 +279,23 @@ function leaveRemote(play: boolean) {
   if (!id) return;
   const device = deviceOf(id);
   useConnect.setState({ remote: null });
+  syncDevices();
   if (localSettings) connectPlayer.restoreSettings(localSettings);
   localSettings = null;
   const queue = device?.queue;
-  if (!device || !queue || !queue.tracks[queue.index]) return;
+  if (!device || !queue || !queue.tracks[queue.index]) {
+    publish(true);
+    return;
+  }
   const { tracks, index } = portable(queue.tracks, queue.index);
   if (index < 0) {
     if (play) toast('That track can’t play on this computer');
+    publish(true);
     return;
   }
-  void connectPlayer.load(tracks.map(toTrack), index, positionMsOf(device) / 1000, play, PHONE_SOURCE(device.name));
+  void connectPlayer
+    .load(tracks.map(toTrack), index, positionMsOf(device) / 1000, play, PHONE_SOURCE(device.name))
+    .then(() => publish(true));
 }
 
 /** Shows the phone's playback on this computer's player. */
@@ -226,7 +333,7 @@ function mirror(id: string) {
 export function takeBack() {
   const id = useConnect.getState().remote;
   if (!id) return;
-  void send(id, { t: 'release', stop: true });
+  releaseDevice(id);
   leaveRemote(deviceOf(id)?.state?.playing ?? true);
 }
 
@@ -244,27 +351,71 @@ function windowOf(tracks: Track[], index: number): { tracks: ConnectTrack[]; ind
 
 // ---- A phone sending its music here ------------------------------------------------------------
 
+/** A phone started playing itself: make it the active speaker, pausing this computer. */
+function activatePhone(from: string) {
+  const previous = useConnect.getState().remote;
+  if (previous === from) return;
+  if (previous) releaseDevice(previous);
+  servingFor = null;
+  enterRemote(from);
+  if (!previous) connectPlayer.pause();
+}
+
+function handlePhoneState(from: string, state: State) {
+  patchDevice(from, (d) => ({ ...d, state, stateAt: Date.now() }));
+  const previous = useConnect.getState().remote;
+  if (state.active) {
+    if (previous !== from) {
+      if (isRecentlyReleased(from)) return;
+      activatePhone(from);
+      const queue = deviceOf(from)?.queue;
+      if (queue) relayQueue(from, queue);
+    } else {
+      mirror(from);
+    }
+    relayState(from, state);
+    syncDevices();
+  } else if (previous === from) {
+    mirror(from);
+    relayState(from, state);
+  }
+}
+
+function handlePhoneQueue(from: string, queue: Queue) {
+  patchDevice(from, (d) => ({ ...d, queue }));
+  onQueue(from, queue.tracks, queue.index);
+  if (useConnect.getState().remote === from) relayQueue(from, queue);
+}
+
 function onLoad(from: string, load: Load) {
+  const activePhone = useConnect.getState().remote;
+  if (activePhone) {
+    // A remote phone picked music while another phone is the speaker.
+    if (activePhone !== from) void send(activePhone, load);
+    return;
+  }
   const device = deviceOf(from);
   const { tracks, index } = portable(load.tracks, load.index);
   if (index < 0) {
     void send(from, { t: 'error', code: 'unplayable' });
     return;
   }
-  if (useConnect.getState().remote) {
-    useConnect.setState({ remote: null });
-    if (localSettings) connectPlayer.restoreSettings(localSettings);
-    localSettings = null;
-  }
   servingFor = from;
   if (load.repeat) usePlayer.setState({ repeat: normalizeRepeat(load.repeat) });
+  if (load.shuffle !== undefined) usePlayer.setState({ shuffle: load.shuffle });
   void connectPlayer
     .load(tracks.map(toTrack), index, load.positionMs / 1000, load.playing, PHONE_SOURCE(device?.name ?? 'your phone'))
     .then(() => publish(true));
   if (device) toast(`Playing here, from ${device.name}`);
 }
 
-function onControl(message: Control) {
+function onControl(from: string, message: Control) {
+  const activePhone = useConnect.getState().remote;
+  if (activePhone) {
+    // The controls of a phone that is not the speaker belong to the speaker.
+    if (activePhone !== from) void send(activePhone, message);
+    return;
+  }
   const player = usePlayer.getState();
   switch (message.action) {
     case 'play':
@@ -305,6 +456,19 @@ function onControl(message: Control) {
   setTimeout(() => publish(true), 80);
 }
 
+function onSelect(_from: string, targetId: string) {
+  const snapshot = useConnect.getState().snapshot;
+  if (!snapshot) return;
+  if (targetId === snapshot.id) {
+    if (useConnect.getState().remote) takeBack();
+    else publish(true);
+    return;
+  }
+  const target = snapshot.devices.find((d) => d.id === targetId && d.paired && d.connected);
+  if (!target) return;
+  void transferTo(targetId);
+}
+
 /** The phone's queue changed while this computer plays it: what comes next follows. */
 function onQueue(from: string, tracks: ConnectTrack[], index: number) {
   if (servingFor !== from || useConnect.getState().remote) return;
@@ -327,6 +491,7 @@ let lastQueueIndex = -1;
 function snapshotState(): State {
   const { nowPlaying, status, volume, muted, repeat, shuffle } = usePlayer.getState();
   const remote = useConnect.getState().remote;
+  const snapshot = useConnect.getState().snapshot;
   const head = getPlayhead();
   return {
     t: 'state',
@@ -349,6 +514,10 @@ function snapshotState(): State {
     repeat: repeat as Repeat,
     shuffle,
     rate: remote ? 1 : (getAudio()?.playbackRate ?? 1),
+    sourceId: snapshot?.id,
+    sourceName: snapshot?.name,
+    sourcePlatform: snapshot?.platform,
+    sourceForm: snapshot?.form,
   };
 }
 
@@ -357,6 +526,8 @@ const PUBLISH_TICK_MS = 250;
 const DRIFT_MS = 250;
 
 function publish(force = false) {
+  syncDevices();
+  if (useConnect.getState().remote) return;
   const peers = connected();
   if (!peers.length) return;
   const now = Date.now();
@@ -373,7 +544,6 @@ function publish(force = false) {
     lastSentAt = now;
     for (const peer of peers) void send(peer.id, state);
   }
-  if (useConnect.getState().remote) return;
   const { queue, index } = usePlayer.getState();
   if (index < 0) return;
   // Checked four times a second for the playhead; the queue only needs work when it moved.
@@ -388,7 +558,9 @@ function publish(force = false) {
   if (key !== lastQueueKey || force) {
     lastQueueKey = key;
     windowStart = Math.max(0, index - QUEUE_BEHIND);
-    for (const peer of peers) void send(peer.id, { t: 'queue', tracks: window.tracks, index: window.index });
+    const sourceId = useConnect.getState().snapshot?.id;
+    const message: Queue = { t: 'queue', tracks: window.tracks, index: window.index, sourceId };
+    for (const peer of peers) void send(peer.id, message);
   }
 }
 
@@ -443,28 +615,28 @@ function onEvent(event: ConnectEvent) {
     useConnect.setState({ snapshot: event.snapshot });
     if (servingFor && !event.snapshot.devices.some((d) => d.id === servingFor && d.connected)) servingFor = null;
     sendReplayToNewPeers(event.snapshot);
+    const active = useConnect.getState().remote;
+    if (active) {
+      const device = deviceOf(active);
+      if (device?.state) relayState(active, device.state);
+      if (device?.queue) relayQueue(active, device.queue);
+    } else {
+      publish(true);
+    }
+    syncDevices();
     return;
   }
   const { from, message } = event;
   // State and queue frames update the device in place, so the pill moves without waiting for a snapshot.
-  if (message.t === 'state' || message.t === 'queue') {
-    useConnect.setState((s) => ({
-      snapshot: s.snapshot && {
-        ...s.snapshot,
-        devices: s.snapshot.devices.map((d) =>
-          d.id !== from ? d : message.t === 'state' ? { ...d, state: message, stateAt: Date.now() } : { ...d, queue: message },
-        ),
-      },
-    }));
-    if (useConnect.getState().remote === from) mirror(from);
-  }
+  if (message.t === 'state') return handlePhoneState(from, message);
+  if (message.t === 'queue') return handlePhoneQueue(from, message);
   switch (message.t) {
     case 'load':
       return onLoad(from, message);
     case 'control':
-      return onControl(message);
-    case 'queue':
-      return onQueue(from, message.tracks, message.index);
+      return onControl(from, message);
+    case 'select':
+      return onSelect(from, message.targetId);
     case 'release':
       if (servingFor === from) {
         servingFor = null;
@@ -559,6 +731,8 @@ export function startConnect(): () => void {
     if (!snapshot) return;
     useConnect.setState({ snapshot });
     sendReplayToNewPeers(snapshot);
+    syncDevices();
+    publish(true);
   });
   const off = api.onEvent(onEvent);
   // A star tapped here repaints the phone's at once.
@@ -649,7 +823,13 @@ export function startConnect(): () => void {
 }
 
 export const setConnect = (change: { enabled?: boolean; name?: string | null; form?: 'laptop' | 'desktop' }) =>
-  desktop?.connect?.set(change).then((snapshot) => snapshot && useConnect.setState({ snapshot }));
+  desktop?.connect?.set(change).then((snapshot) => {
+    if (snapshot) {
+      useConnect.setState({ snapshot });
+      syncDevices();
+    }
+    return snapshot;
+  });
 export const pairWith = (id: string) => desktop?.connect?.pair(id);
 export const cancelPairing = () => desktop?.connect?.cancelPairing();
 export const forgetDevice = (id: string) => desktop?.connect?.forget(id);

@@ -2203,7 +2203,7 @@ function bindElement(deck: Deck, n: number) {
   const element = deck.audio;
   const inFront = () => active === n;
   const set = (status: PlayerStatus) => {
-    if (!inFront() || holding || deck.engine.isExclusiveActive()) return;
+    if (!inFront() || holding || deck.engine.isExclusiveActive() || remote()) return;
     if (prefetching && !prefetching.startPlay) return;
     if (usePlayer.getState().status === 'error' && status !== 'playing') return;
     usePlayer.setState({ status });
@@ -2218,7 +2218,7 @@ function bindElement(deck: Deck, n: number) {
   });
   element.addEventListener('waiting', () => set('buffering'));
   element.addEventListener('ended', () => {
-    if (!inFront() || holding || deck.engine.isExclusiveActive()) return;
+    if (remote() || !inFront() || holding || deck.engine.isExclusiveActive()) return;
     handleFrontEnded();
   });
   element.addEventListener('timeupdate', () => {

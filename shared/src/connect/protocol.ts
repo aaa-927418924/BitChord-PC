@@ -90,6 +90,11 @@ export interface State {
   shuffle: boolean;
   /** How fast the track's own clock runs: 1, except while automix tempo-matches. Older phones leave it out. */
   rate?: number;
+  /** The device actually playing, when the desktop relays a phone's state to another phone. */
+  sourceId?: string;
+  sourceName?: string;
+  sourcePlatform?: string;
+  sourceForm?: DeviceForm | string;
 }
 
 export interface Queue {
@@ -97,6 +102,29 @@ export interface Queue {
   /** A window of the queue; `index` is the playing track's place in it. */
   tracks: ConnectTrack[];
   index: number;
+  /** The device whose queue this is, for frames the desktop relays. */
+  sourceId?: string;
+}
+
+/** A device the phone can hand playback to, as the desktop's hub sees them. */
+export interface ConnectTarget {
+  id: string;
+  name: string;
+  platform: string;
+  form: string;
+}
+
+/** The playable devices the hub knows about, and which one is currently playing. */
+export interface Devices {
+  t: 'devices';
+  targets: ConnectTarget[];
+  activeId: string | null;
+}
+
+/** A phone asks the desktop hub to move playback to this device. */
+export interface Select {
+  t: 'select';
+  targetId: string;
 }
 
 /** "Play this here": the sender stops being the speaker and becomes the remote. */
@@ -239,6 +267,8 @@ export type SessionMessage =
   | Control
   | Release
   | ReplaySync
+  | Devices
+  | Select
   | DeviceInfo
   | AddonsRequest
   | Addons
@@ -279,6 +309,9 @@ export interface ConnectPairing {
 }
 
 export interface ConnectSnapshot {
+  /** This desktop's own Connect id, for the device picker. */
+  id: string;
+  platform: string;
   enabled: boolean;
   /** This desktop's own name, as phones list it. */
   name: string;
