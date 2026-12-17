@@ -350,6 +350,56 @@ export async function addToPlaylist(playlistId: string, videoId: string | string
   });
 }
 
+/** The new entry's setVideoId from an edit_playlist add response, when YouTube includes it. */
+export function addedSetVideoId(data: unknown, videoId: string): string | null {
+  const results = (data as { playlistEditResults?: unknown } | null | undefined)?.playlistEditResults;
+  if (!Array.isArray(results)) return null;
+  for (const result of results) {
+    if (!result || typeof result !== 'object') continue;
+    const added = (result as { playlistEditVideoAddedResultData?: unknown }).playlistEditVideoAddedResultData;
+    if (!added || typeof added !== 'object') continue;
+    const entry = added as { videoId?: unknown; setVideoId?: unknown };
+    if (entry.videoId === videoId && typeof entry.setVideoId === 'string' && entry.setVideoId) {
+      return entry.setVideoId;
+    }
+  }
+  return null;
+}
+
+/** Adds one track (deduplicated) and returns its new entry id when YouTube reports it. */
+export async function addToPlaylistWithEntryId(
+  playlistId: string,
+  videoId: string,
+): Promise<string | null> {
+  const yt = await getSignedInnertube();
+  const response = await yt.actions.execute('/browse/edit_playlist', {
+    playlistId: playlistId.replace(/^VL/, ''),
+    actions: [{ action: 'ACTION_ADD_VIDEO', addedVideoId: videoId, dedupeOption: 'DEDUPE_OPTION_SKIP' }],
+    client: 'YTMUSIC',
+  });
+  return addedSetVideoId(response.data, videoId);
+}
+
+/** Moves an entry immediately before [successorSetVideoId] (the first row for top insertion). */
+export async function movePlaylistItemBefore(
+  playlistId: string,
+  setVideoId: string,
+  successorSetVideoId: string,
+): Promise<void> {
+  const yt = await getSignedInnertube();
+  await yt.actions.execute('/browse/edit_playlist', {
+    playlistId: playlistId.replace(/^VL/, ''),
+    actions: [
+      {
+        action: 'ACTION_MOVE_VIDEO_BEFORE',
+        setVideoId,
+        movedSetVideoIdSuccessor: successorSetVideoId,
+      },
+    ],
+    client: 'YTMUSIC',
+  });
+}
+
 /**
  * A new private playlist holding [videoIds], as YtMusicRepository.createPlaylist
  * makes one (InnerTube `playlist/create`). Returns its id, without the VL.

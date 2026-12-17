@@ -1,4 +1,11 @@
-import { addToPlaylist, fetchLibrary, fetchPlaylist, removeFromPlaylist, type Paged } from './api';
+import {
+  addToPlaylistWithEntryId,
+  fetchLibrary,
+  fetchPlaylist,
+  movePlaylistItemBefore,
+  removeFromPlaylist,
+  type Paged,
+} from './api';
 import type { BrowsePage, MusicItem, Track } from './types';
 
 /** The ordinary user playlist the favorite star adds tracks to. */
@@ -79,8 +86,8 @@ export async function fetchFavoriteSongs(): Promise<FavoriteSongsState | null> {
 }
 
 /**
- * Adds or removes one track from Favorite Songs. Adding is deduplicated by
- * YouTube; removing needs the entry's setVideoId, which is read from the
+ * Adds or removes one track from Favorite Songs. Adding inserts at the top of
+ * the playlist; removing needs the entry's setVideoId, which is read from the
  * playlist itself. A missing playlist is an explicit error rather than a
  * silently created one.
  */
@@ -91,7 +98,22 @@ export async function setFavoriteSong(
   if (favorite) {
     const playlist = await resolveFavoritePlaylist();
     if (!playlist) throw new FavoritePlaylistNotFoundError();
-    await addToPlaylist(playlist.playlistId, videoId);
+    // Read the current top before adding: the new entry is appended at the
+    // bottom, so moving it before the old first row puts it at the top.
+    const first = await fetchPlaylist(playlist.playlistId);
+    const oldFirst = first.page.tracks[0];
+    const entryId = await addToPlaylistWithEntryId(playlist.playlistId, videoId);
+    if (!oldFirst) return { playlistId: playlist.playlistId };
+    const successor = oldFirst.removal?.setVideoId;
+    if (!successor) return { playlistId: playlist.playlistId };
+    let newEntry = entryId;
+    if (!newEntry) {
+      const entries = await fetchPlaylistEntries(playlist.playlistId);
+      newEntry = entries[videoId] ?? null;
+    }
+    if (newEntry && newEntry !== successor) {
+      await movePlaylistItemBefore(playlist.playlistId, newEntry, successor);
+    }
     return { playlistId: playlist.playlistId };
   }
 

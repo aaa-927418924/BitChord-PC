@@ -4,7 +4,8 @@ import type { BrowsePage, MusicItem, PlaylistPage, Track } from './types';
 const api = vi.hoisted(() => ({
   fetchLibrary: vi.fn(),
   fetchPlaylist: vi.fn(),
-  addToPlaylist: vi.fn(),
+  addToPlaylistWithEntryId: vi.fn(),
+  movePlaylistItemBefore: vi.fn(),
   removeFromPlaylist: vi.fn(),
 }));
 
@@ -68,7 +69,8 @@ const playlistPage = (tracks: Track[]): PlaylistPage => ({
 beforeEach(() => {
   api.fetchLibrary.mockReset();
   api.fetchPlaylist.mockReset();
-  api.addToPlaylist.mockReset().mockResolvedValue(undefined);
+  api.addToPlaylistWithEntryId.mockReset().mockResolvedValue('set-new');
+  api.movePlaylistItemBefore.mockReset().mockResolvedValue(undefined);
   api.removeFromPlaylist.mockReset().mockResolvedValue(undefined);
 });
 
@@ -108,19 +110,58 @@ describe('favoriteSongs', () => {
     expect(api.fetchLibrary).toHaveBeenCalledWith('playlists');
   });
 
-  it('adds to an existing Favorite Songs playlist and surfaces a missing playlist as an error', async () => {
+  it('adds to the top of an existing Favorite Songs playlist', async () => {
     api.fetchLibrary.mockResolvedValueOnce({
       data: browsePage([playlist('VLPL_FAV', FAVORITE_PLAYLIST_TITLE)]),
       next: null,
     });
+    api.fetchPlaylist.mockResolvedValueOnce({
+      page: playlistPage([track('old-top', 'set-old-top')]),
+      more: null,
+    });
     await expect(setFavoriteSong('v1', true)).resolves.toEqual({ playlistId: 'VLPL_FAV' });
-    expect(api.addToPlaylist).toHaveBeenCalledWith('VLPL_FAV', 'v1');
+    expect(api.addToPlaylistWithEntryId).toHaveBeenCalledWith('VLPL_FAV', 'v1');
+    expect(api.movePlaylistItemBefore).toHaveBeenCalledWith('VLPL_FAV', 'set-new', 'set-old-top');
+  });
 
+  it('leaves a newly added track first when the playlist was empty', async () => {
+    api.fetchLibrary.mockResolvedValueOnce({
+      data: browsePage([playlist('VLPL_FAV', FAVORITE_PLAYLIST_TITLE)]),
+      next: null,
+    });
+    api.fetchPlaylist.mockResolvedValueOnce({ page: playlistPage([]), more: null });
+    await expect(setFavoriteSong('v1', true)).resolves.toEqual({ playlistId: 'VLPL_FAV' });
+    expect(api.addToPlaylistWithEntryId).toHaveBeenCalledWith('VLPL_FAV', 'v1');
+    expect(api.movePlaylistItemBefore).not.toHaveBeenCalled();
+  });
+
+  it('finds the new entry from the playlist when the add response does not name it', async () => {
+    api.fetchLibrary.mockResolvedValueOnce({
+      data: browsePage([playlist('VLPL_FAV', FAVORITE_PLAYLIST_TITLE)]),
+      next: null,
+    });
+    api.addToPlaylistWithEntryId.mockResolvedValueOnce(null);
+    api.fetchPlaylist
+      .mockResolvedValueOnce({ page: playlistPage([track('old-top', 'set-old-top')]), more: null })
+      .mockResolvedValueOnce({
+        page: playlistPage([track('old-top', 'set-old-top'), track('v1', 'set-discovered')]),
+        more: null,
+      });
+    await expect(setFavoriteSong('v1', true)).resolves.toEqual({ playlistId: 'VLPL_FAV' });
+    expect(api.movePlaylistItemBefore).toHaveBeenCalledWith(
+      'VLPL_FAV',
+      'set-discovered',
+      'set-old-top',
+    );
+  });
+
+  it('surfaces a missing Favorite Songs playlist as an error', async () => {
     api.fetchLibrary.mockResolvedValueOnce({
       data: browsePage([playlist('VLPL_OTHER', 'Liked Songs')]),
       next: null,
     });
     await expect(setFavoriteSong('v1', true)).rejects.toBeInstanceOf(FavoritePlaylistNotFoundError);
+    expect(api.addToPlaylistWithEntryId).not.toHaveBeenCalled();
     expect(favoriteErrorMessage(new FavoritePlaylistNotFoundError())).toContain(FAVORITE_PLAYLIST_TITLE);
   });
 
