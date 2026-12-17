@@ -135,7 +135,7 @@ export class ConnectManager {
       return {
         id,
         name: paired?.name ?? entry?.hello?.name ?? entry?.found?.name ?? 'Phone',
-        platform: paired?.platform ?? entry?.hello?.platform ?? 'android',
+        platform: paired?.platform ?? entry?.hello?.platform ?? entry?.found?.platform ?? 'android',
         form: paired?.form ?? entry?.hello?.form ?? 'phone',
         paired: !!paired,
         connected: !!entry?.link,
@@ -280,6 +280,22 @@ export class ConnectManager {
   /** Says hello to one candidate; resumes the session when it is a paired phone, lists it when not. */
   private async consider(candidate: Found) {
     if (candidate.id && this.live.get(candidate.id)?.link) return;
+    // mDNS already names the phone and its address: list it at once, even if
+    // the WebSocket greeting is still in flight or fails. The page can then
+    // show the discovered phone and offer Pair instead of hiding it silently.
+    if (candidate.id) {
+      const entry = this.entry(candidate.id);
+      const name = candidate.name ?? entry.hello?.name ?? entry.found?.name ?? 'Phone';
+      const platform = candidate.platform ?? entry.hello?.platform ?? entry.found?.platform ?? null;
+      const changed =
+        !entry.found ||
+        entry.found.host !== candidate.host ||
+        entry.found.port !== candidate.port ||
+        entry.found.name !== name ||
+        entry.found.platform !== platform;
+      entry.found = { ...candidate, id: candidate.id, name, platform };
+      if (changed) this.changed();
+    }
     // An unpaired phone already listed needs no greeting on every scan; keep
     // its address current and let Pair dial it when asked.
     const known = candidate.id ? this.live.get(candidate.id) : null;

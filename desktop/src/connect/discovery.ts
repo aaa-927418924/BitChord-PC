@@ -26,6 +26,7 @@ export interface Found {
   /** The phone's Connect id (its TXT `id`); null from a gateway guess until it says hello. */
   id: string | null;
   name: string | null;
+  platform?: string | null;
   host: string;
   port: number;
   via: 'mdns' | 'gateway' | 'remembered';
@@ -222,6 +223,7 @@ export function parseResponse(packet: Buffer, from: string): Found[] {
         {
           id: attrs.id ?? null,
           name: instance.slice(0, instance.length - SERVICE.length - 1),
+          platform: attrs.platform ?? null,
           host,
           port,
           via: 'mdns' as const,

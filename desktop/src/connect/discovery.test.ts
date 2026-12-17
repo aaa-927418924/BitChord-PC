@@ -41,7 +41,7 @@ describe('mDNS', () => {
 
   it('reads a phone out of its answer', () => {
     expect(parseResponse(response(), '10.0.0.9')).toEqual([
-      { id: 'abc123', name: 'Pixel 9 Pro', host: '192.168.43.1', port: 0xb89f, via: 'mdns' },
+      { id: 'abc123', name: 'Pixel 9 Pro', platform: null, host: '192.168.43.1', port: 0xb89f, via: 'mdns' },
     ]);
   });
 
