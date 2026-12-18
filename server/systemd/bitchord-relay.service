@@ -1,0 +1,14 @@
+[Unit]
+Description=BitChord Tailscale Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning %h/BitChord/server/bin/bitchord-relay.mjs serve
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target
