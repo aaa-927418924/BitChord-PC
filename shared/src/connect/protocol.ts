@@ -9,6 +9,9 @@
  */
 
 export const CONNECT_VERSION = 1;
+/** Relay mode speaks a separate authenticated protocol on the relay server. */
+export const CONNECT_RELAY_VERSION = 2;
+export const CONNECT_RELAY_PATH = '/connect';
 export const CONNECT_SERVICE = '_bitchord._tcp';
 export const CONNECT_DEFAULT_PORT = 47231;
 export const CONNECT_PATH = '/connect';
@@ -100,7 +103,9 @@ export interface State {
   shuffle: boolean;
   /** How fast the track's own clock runs: 1, except while automix tempo-matches. Older phones leave it out. */
   rate?: number;
-  /** The device actually playing, when the desktop relays a phone's state to another phone. */
+  /** Relay mode: server-clock timestamp (epoch ms) when positionMs was true. */
+  sentAt?: number;
+  /** The device actually playing, when the hub relays a phone's state to another phone. */
   sourceId?: string;
   sourceName?: string;
   sourcePlatform?: string;
@@ -122,6 +127,10 @@ export interface ConnectTarget {
   name: string;
   platform: string;
   form: string;
+  /** Relay mode extensions (ignored by legacy LAN clients). */
+  connected?: boolean;
+  presence?: DevicePresence | 'offline';
+  state?: State | null;
 }
 
 /** The playable devices the hub knows about, and which one is currently playing. */
@@ -146,6 +155,9 @@ export interface Load {
   playing: boolean;
   repeat?: Repeat;
   shuffle?: boolean;
+  /** Relay mode: who chose/owned this queue, for the "From …" context label. */
+  sourceId?: string;
+  sourceName?: string;
 }
 
 export type ControlAction = 'play' | 'pause' | 'seek' | 'next' | 'previous' | 'jump' | 'volume' | 'repeat' | 'shuffle' | 'stop';
@@ -205,6 +217,10 @@ export interface ReplaySync {
   t: 'replaySync';
   months: ReplaySyncMonth[];
   deleted?: Record<string, number>;
+  /** Relay mode: the device whose snapshot this is and its server revision. */
+  sourceId?: string;
+  revision?: number;
+  updatedAt?: number;
 }
 
 export interface DeviceInfo {
@@ -214,6 +230,7 @@ export interface DeviceInfo {
 
 export interface AddonsRequest {
   t: 'addonsRequest';
+  sourceId?: string;
 }
 
 export interface ConnectAddon {
@@ -227,6 +244,7 @@ export interface ConnectAddon {
 export interface Addons {
   t: 'addons';
   addons: ConnectAddon[];
+  sourceId?: string;
 }
 
 /** A song liked or unliked on one device, so the other's star follows at once. */
@@ -234,6 +252,7 @@ export interface Favorite {
   t: 'favorite';
   id: string;
   liked: boolean;
+  sourceId?: string;
 }
 
 /** The computer asking the phone for a track's lyrics, so only one device looks them up. */
@@ -244,6 +263,7 @@ export interface LyricsRequest {
   artist: string;
   durationMs: number;
   album?: string | null;
+  sourceId?: string;
 }
 
 export interface WireLyricLine {
@@ -263,7 +283,49 @@ export interface LyricsAnswer {
   source?: string | null;
   label?: string | null;
   lines?: WireLyricLine[];
+  sourceId?: string;
 }
+
+export type DevicePresence = 'foreground' | 'background' | 'inactive';
+
+/** Relay mode: authentication/enrollment preface sent right after connecting. */
+export interface RelayHello {
+  t: 'hello';
+  v: number;
+  id: string;
+  name: string;
+  platform: string;
+  form: DeviceForm | string;
+  app: string;
+  /** Long-lived per-device secret issued on first enrollment. */
+  token?: string;
+  /** One-time setup code, only for first enrollment or re-enrollment. */
+  invite?: string;
+}
+
+/** Relay mode: authentication succeeded. `token` is present only on first enrollment. */
+export interface RelayWelcome {
+  t: 'welcome';
+  v: number;
+  deviceId: string;
+  token?: string;
+  serverTime: number;
+}
+
+/** Relay mode: app lifecycle state; background playing devices still sync. */
+export interface RelayPresence {
+  t: 'presence';
+  phase: DevicePresence;
+}
+
+/** Relay mode: remove another device from this relay space. */
+export interface RelayRevoke {
+  t: 'revoke';
+  deviceId: string;
+}
+
+export type RelayClientMessage = SessionMessage | RelayHello | RelayPresence | RelayRevoke;
+export type RelayServerMessage = SessionMessage | RelayWelcome;
 
 export type HandshakeMessage = Hello | PairOffer | ConnectError;
 export type SessionMessage =
@@ -319,6 +381,16 @@ export interface ConnectPairing {
   message?: string;
 }
 
+export type ConnectMode = 'lan' | 'relay';
+export type RelayStatus = 'disabled' | 'notConfigured' | 'connecting' | 'connected' | 'needsSetup' | 'error';
+
+export interface RelayState {
+  url: string | null;
+  status: RelayStatus;
+  connected: boolean;
+  error?: string | null;
+}
+
 export interface ConnectSnapshot {
   /** This desktop's own Connect id, for the device picker. */
   id: string;
@@ -329,9 +401,59 @@ export interface ConnectSnapshot {
   form: DeviceForm;
   devices: ConnectDevice[];
   pairing: ConnectPairing | null;
+  /** Present on desktops: relay when a server URL is configured, LAN otherwise. */
+  mode?: ConnectMode;
+  relay?: RelayState;
 }
 
 /** What the page receives as it happens, beyond a fresh snapshot. */
 export type ConnectEvent =
   | { kind: 'snapshot'; snapshot: ConnectSnapshot }
   | { kind: 'message'; from: string; message: SessionMessage };
+
+/**
+ * Normalises what a person typed into a relay server URL. The stored/displayed
+ * base is https://host[:port]; clients connect to wss://host[:port]/connect.
+ * Plain ws/http is accepted only for loopback development URLs.
+ */
+export function normalizeRelayUrl(
+  raw: string,
+): { ok: true; base: string; socket: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, error: 'Enter a relay server address.' };
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return { ok: false, error: 'That doesn’t look like a server address.' };
+  }
+  if (url.username || url.password) return { ok: false, error: 'Don’t include a username or password in the address.' };
+  if (url.search || url.hash) return { ok: false, error: 'Enter the server address without a query or fragment.' };
+  const scheme = url.protocol.replace(':', '').toLowerCase();
+  let httpsScheme: 'https' | 'http';
+  let wsScheme: 'wss' | 'ws';
+  if (scheme === 'https' || scheme === 'wss') {
+    httpsScheme = 'https';
+    wsScheme = 'wss';
+  } else if (scheme === 'http' || scheme === 'ws') {
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const loopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    if (!loopback) return { ok: false, error: 'Use https:// (or wss://) for the relay server.' };
+    httpsScheme = 'http';
+    wsScheme = 'ws';
+  } else {
+    return { ok: false, error: 'Use an https:// (or wss://) server address.' };
+  }
+  const path = url.pathname.replace(/\/+$/, '');
+  if (path !== '' && path !== '/connect') {
+    return { ok: false, error: 'Enter the server address without a path.' };
+  }
+  if (!url.hostname) return { ok: false, error: 'Enter a relay server address.' };
+  const host = url.host;
+  return {
+    ok: true,
+    base: `${httpsScheme}://${host}`,
+    socket: `${wsScheme}://${host}/connect`,
+  };
+}
