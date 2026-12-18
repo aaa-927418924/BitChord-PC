@@ -330,8 +330,13 @@ export class RelayHub {
         }
         this.sendTo(previous, { t: 'release', stop: true });
         this.noteReleased(previous);
+        // The target is replacing its old queue with this Load; clear cached
+        // old state so other devices do not briefly mirror stale playback.
+        const targetRuntime = this.runtime(targetId);
+        targetRuntime.state = null;
+        targetRuntime.queue = null;
+        this.store.saveRuntime(targetId, targetRuntime, this.now());
         this.setActive(targetId);
-        this.sendActiveSnapshotTo(targetId, true);
         return;
       }
       this.sendTo(previous, { t: 'release', stop: true });
@@ -480,6 +485,7 @@ export class RelayHub {
         connected: runtime.connected,
         presence: runtime.connected ? runtime.presence : 'offline',
         state: runtime.state,
+        addons: runtime.addons,
       });
     }
     return { t: 'devices', targets, activeId: this.activeId };

@@ -4,11 +4,18 @@ import os from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   CONNECT_DEFAULT_PORT,
+  CONNECT_RELAY_VERSION,
+  normalizeRelayUrl,
+  type ConnectAddon,
   type ConnectDevice,
   type ConnectEvent,
+  type ConnectMode,
   type ConnectPairing,
   type ConnectSnapshot,
   type DeviceForm,
+  type RelayClientMessage,
+  type RelayState,
+  type RelayStatus,
   type SessionMessage,
   type State,
 } from '@bitchord/shared/connect';
@@ -60,6 +67,27 @@ interface Stored {
   form?: DeviceForm;
   enabled?: boolean;
   phones?: Sealed;
+  relayEnabled?: boolean;
+  relayUrl?: string;
+  relayToken?: Sealed;
+}
+
+interface RelayDeviceInfo {
+  id: string;
+  name: string;
+  platform: string;
+  form: string;
+  connected: boolean;
+  presence: string;
+  state: State | null;
+  stateAt: number;
+  queue: ConnectDevice['queue'];
+  addons: ConnectDevice['addons'];
+}
+
+interface RelaySocketHandle {
+  ws: WebSocket;
+  stop: () => void;
 }
 
 interface Live {
@@ -87,14 +115,36 @@ export class ConnectManager {
   private lastNetwork = '';
   private readonly dialling = new Set<string>();
 
+  private relayEnabled = false;
+  private relayUrl: string | null = null;
+  private relayToken: string | null = null;
+  private relayStatus: RelayStatus = 'disabled';
+  private relayError: string | null = null;
+  private relayPendingInvite: string | null = null;
+  private relaySocket: RelaySocketHandle | null = null;
+  private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private relayReconnectAttempt = 0;
+  private relayAuthBlocked = false;
+  private relayDevices = new Map<string, RelayDeviceInfo>();
+  private relayActiveId: string | null = null;
+
   constructor(private readonly emit: Emit) {}
 
   // ---- Lifecycle ---------------------------------------------------------------------
 
   start() {
     this.load();
-    powerMonitor.on('resume', () => this.scanSoon());
-    if (this.enabled) this.run();
+    powerMonitor.on('resume', () => {
+      if (this.mode === 'relay') this.startRelay();
+      else this.scanSoon();
+    });
+    if (!this.enabled) return;
+    if (this.mode === 'relay') this.startRelay();
+    else this.run();
+  }
+
+  get mode(): ConnectMode {
+    return this.relayEnabled ? 'relay' : 'lan';
   }
 
   private run() {
@@ -129,6 +179,35 @@ export class ConnectManager {
   // ---- What the page asks -------------------------------------------------------------
 
   snapshot(): ConnectSnapshot {
+    const own = this.own();
+    if (this.mode === 'relay') {
+      const devices: ConnectDevice[] = [...this.relayDevices.values()]
+        .filter((device) => device.id !== own.id)
+        .map((device) => ({
+          id: device.id,
+          name: device.name,
+          platform: device.platform,
+          form: device.form,
+          paired: true,
+          connected: device.connected,
+          state: device.state,
+          stateAt: device.state?.sentAt ?? device.stateAt,
+          queue: device.queue,
+          addons: device.addons,
+        }));
+      return {
+        id: own.id,
+        platform: own.platform,
+        enabled: this.enabled,
+        name: own.name,
+        form: own.form as DeviceForm,
+        devices,
+        pairing: null,
+        mode: 'relay',
+        activeId: this.relayActiveId,
+        relay: this.relayState(),
+      };
+    }
     const ids = new Set([...this.phones.map((p) => p.id), ...this.live.keys()]);
     const devices: ConnectDevice[] = [...ids].map((id) => {
       const paired = this.phones.find((p) => p.id === id);
@@ -154,29 +233,424 @@ export class ConnectManager {
       form: this.own().form as DeviceForm,
       devices,
       pairing: this.pairing,
+      mode: 'lan',
+      activeId: null,
+      relay: {
+        enabled: false,
+        url: this.relayUrl,
+        status: 'disabled',
+        connected: false,
+        error: null,
+      },
+    };
+  }
+
+  private relayState(): RelayState {
+    if (!this.relayEnabled) {
+      return { enabled: false, url: this.relayUrl, status: 'disabled', connected: false, error: null };
+    }
+    if (!this.enabled) {
+      return { enabled: true, url: this.relayUrl, status: 'disabled', connected: false, error: null };
+    }
+    if (!this.relayUrl) {
+      return { enabled: true, url: null, status: 'notConfigured', connected: false, error: null };
+    }
+    return {
+      enabled: true,
+      url: this.relayUrl,
+      status: this.relayStatus,
+      connected: this.relayStatus === 'connected',
+      error: this.relayError,
     };
   }
 
   set(change: { enabled?: boolean; name?: string | null; form?: DeviceForm }) {
+    const relay = this.mode === 'relay';
     if (change.name !== undefined) {
       const name = change.name?.trim().slice(0, 60) || undefined;
       this.save({ name });
-      for (const entry of this.live.values()) entry.link?.send({ t: 'device', name: this.own().name });
+      if (relay) this.relaySend({ t: 'device', name: this.own().name });
+      else for (const entry of this.live.values()) entry.link?.send({ t: 'device', name: this.own().name });
     }
-    if (change.form) this.save({ form: change.form });
+    if (change.form) {
+      this.save({ form: change.form });
+      if (relay && this.relayStatus === 'connected') this.startRelay();
+    }
     if (change.enabled !== undefined && change.enabled !== this.enabled) {
       this.save({ enabled: change.enabled });
-      if (change.enabled) this.run();
-      else this.halt();
+      if (change.enabled) {
+        if (relay) this.startRelay();
+        else this.run();
+      } else if (relay) {
+        this.stopRelay('disabled');
+      } else {
+        this.halt();
+      }
     }
     this.changed();
   }
 
+  /** Relay settings from the Connect to Phone page. */
+  setRelay(change: { enabled?: boolean; url?: string | null; invite?: string }): ConnectSnapshot {
+    if (change.url !== undefined) {
+      if (change.url === null || !change.url.trim()) {
+        this.relayUrl = null;
+        this.relayToken = null;
+        this.relayPendingInvite = null;
+        this.relayError = null;
+        this.relayAuthBlocked = false;
+        this.relayEnabled = false;
+        this.stopRelay('disabled');
+        this.saveRelay();
+        if (this.enabled) this.run();
+        this.changed();
+        return this.snapshot();
+      }
+      const normalized = normalizeRelayUrl(change.url);
+      if (!normalized.ok) {
+        this.relayError = normalized.error;
+        this.relayStatus = 'error';
+        this.changed();
+        return this.snapshot();
+      }
+      const changedUrl = normalized.base !== this.relayUrl;
+      if (changedUrl) {
+        this.relayToken = null;
+        this.relayPendingInvite = null;
+        this.relayAuthBlocked = false;
+        this.relayDevices.clear();
+        this.relayActiveId = null;
+      }
+      this.relayUrl = normalized.base;
+      this.relayEnabled = true;
+      this.relayError = null;
+      this.enableForRelay();
+      this.saveRelay();
+      this.startRelay();
+      this.changed();
+      return this.snapshot();
+    }
+    if (change.enabled !== undefined) {
+      if (change.enabled) {
+        this.relayEnabled = true;
+        this.relayAuthBlocked = false;
+        this.relayError = null;
+        this.enableForRelay();
+        this.saveRelay();
+        if (this.relayUrl) this.startRelay();
+        else {
+          this.stopRelay('notConfigured');
+          this.relayStatus = 'notConfigured';
+        }
+      } else {
+        this.relayEnabled = false;
+        this.relayAuthBlocked = false;
+        this.relayError = null;
+        this.stopRelay('disabled');
+        this.saveRelay();
+        if (this.enabled) this.run();
+      }
+      this.changed();
+      return this.snapshot();
+    }
+    if (change.invite !== undefined) {
+      this.relayPendingInvite = change.invite.trim();
+      this.relayError = null;
+      this.relayAuthBlocked = false;
+      if (this.mode === 'relay' && this.enabled && this.relayUrl) this.startRelay();
+      this.changed();
+      return this.snapshot();
+    }
+    return this.snapshot();
+  }
+
+  private enableForRelay(): void {
+    if (this.enabled) return;
+    this.save({ enabled: true });
+  }
+
+  private saveRelay(): void {
+    this.save({
+      relayEnabled: this.relayEnabled || undefined,
+      relayUrl: this.relayUrl ?? undefined,
+      relayToken: this.relayToken ? seal(this.relayToken) : undefined,
+    });
+  }
+
+  private stopRelay(status: RelayStatus): void {
+    if (this.relayReconnectTimer) {
+      clearTimeout(this.relayReconnectTimer);
+      this.relayReconnectTimer = null;
+    }
+    this.relayReconnectAttempt = 0;
+    const socket = this.relaySocket;
+    this.relaySocket = null;
+    if (socket) socket.stop();
+    this.relayStatus = status;
+    this.relayDevices.clear();
+    this.relayActiveId = null;
+    this.relayPendingInvite = null;
+  }
+
+  private startRelay(): void {
+    if (!this.enabled || !this.relayEnabled || !this.relayUrl) return;
+    this.halt();
+    const normalized = normalizeRelayUrl(this.relayUrl);
+    if (!normalized.ok) {
+      this.relayStatus = 'error';
+      this.relayError = normalized.error;
+      this.changed();
+      return;
+    }
+    if (this.relayReconnectTimer) {
+      clearTimeout(this.relayReconnectTimer);
+      this.relayReconnectTimer = null;
+    }
+    if (this.relaySocket) {
+      this.relaySocket.stop();
+      this.relaySocket = null;
+    }
+    this.relayStatus = 'connecting';
+    this.relayError = null;
+    this.relayAuthBlocked = false;
+    this.changed();
+
+    const socket = new WebSocket(normalized.socket);
+    let stopped = false;
+    let opened = false;
+    let welcomed = false;
+    const handle: RelaySocketHandle = {
+      ws: socket,
+      stop: () => {
+        stopped = true;
+        try {
+          socket.close();
+        } catch {
+          // already closed
+        }
+      },
+    };
+    this.relaySocket = handle;
+    const isCurrent = () => this.relaySocket === handle;
+
+    socket.addEventListener('open', () => {
+      if (!isCurrent()) return;
+      opened = true;
+      const own = this.own();
+      const hello: Record<string, unknown> = {
+        t: 'hello',
+        v: CONNECT_RELAY_VERSION,
+        id: own.id,
+        name: own.name,
+        platform: own.platform,
+        form: own.form,
+        app: own.app,
+      };
+      if (this.relayPendingInvite) hello.invite = this.relayPendingInvite;
+      else if (this.relayToken) hello.token = this.relayToken;
+      try {
+        socket.send(JSON.stringify(hello));
+      } catch {
+        // close follows
+      }
+    });
+    socket.addEventListener('message', (event) => {
+      if (!isCurrent()) return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(String((event as MessageEvent).data));
+      } catch {
+        return;
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+      const message = raw as Record<string, unknown>;
+      if (message.t === 'welcome') {
+        welcomed = true;
+        this.handleRelayWelcome(message);
+        return;
+      }
+      if (message.t === 'error' && !welcomed) {
+        this.handleRelayAuthError(message);
+        return;
+      }
+      this.handleRelayMessage(message);
+    });
+    socket.addEventListener('error', () => {
+      // The close event reports the failure and schedules a retry.
+    });
+    socket.addEventListener('close', () => {
+      if (!isCurrent()) return;
+      this.relaySocket = null;
+      if (stopped || this.relayAuthBlocked) return;
+      if (this.relayStatus === 'connected') {
+        this.relayStatus = 'error';
+        this.relayError = 'Connection to the relay server was lost.';
+      } else if (this.relayStatus === 'connecting') {
+        this.relayStatus = 'error';
+        this.relayError = opened
+          ? 'The relay server did not accept the connection.'
+          : 'Can’t reach the relay server. Check Tailscale and the server address.';
+      }
+      this.changed();
+      this.scheduleRelayReconnect();
+    });
+  }
+
+  private handleRelayWelcome(message: Record<string, unknown>): void {
+    if (typeof message.token === 'string' && message.token) {
+      this.relayToken = message.token;
+      this.relayPendingInvite = null;
+    }
+    this.relayStatus = 'connected';
+    this.relayError = null;
+    this.relayAuthBlocked = false;
+    this.relayReconnectAttempt = 0;
+    this.saveRelay();
+    this.changed();
+  }
+
+  private handleRelayAuthError(message: Record<string, unknown>): void {
+    const code = typeof message.code === 'string' ? message.code : 'error';
+    const detail = typeof message.message === 'string' ? message.message : null;
+    if (code === 'unauthenticated' || code === 'revoked') this.relayToken = null;
+    this.relayAuthBlocked = true;
+    if (code === 'setupRequired' || code === 'inviteInvalid' || code === 'unauthenticated' || code === 'revoked') {
+      this.relayStatus = 'needsSetup';
+      this.relayError =
+        code === 'setupRequired'
+          ? 'Enter the setup code shown on the relay server.'
+          : detail ?? 'That setup code is invalid or has expired.';
+    } else {
+      this.relayStatus = 'error';
+      this.relayError = detail ?? 'The relay server rejected the connection.';
+    }
+    this.saveRelay();
+    this.changed();
+    const socket = this.relaySocket;
+    this.relaySocket = null;
+    socket?.stop();
+  }
+
+  private handleRelayMessage(message: Record<string, unknown>): void {
+    const type = typeof message.t === 'string' ? message.t : '';
+    switch (type) {
+      case 'devices': {
+        const next = new Map<string, RelayDeviceInfo>();
+        const rawTargets = Array.isArray(message.targets) ? (message.targets as unknown[]) : [];
+        for (const item of rawTargets) {
+          if (!item || typeof item !== 'object') continue;
+          const target = item as Record<string, unknown>;
+          const id = typeof target.id === 'string' ? target.id : '';
+          if (!id) continue;
+          const previous = this.relayDevices.get(id);
+          const state = target.state && typeof target.state === 'object' ? (target.state as State) : null;
+          next.set(id, {
+            id,
+            name: typeof target.name === 'string' && target.name ? target.name : (previous?.name ?? 'Device'),
+            platform: typeof target.platform === 'string' ? target.platform : (previous?.platform ?? 'unknown'),
+            form: typeof target.form === 'string' ? target.form : (previous?.form ?? 'laptop'),
+            connected: target.connected === true,
+            presence: typeof target.presence === 'string' ? target.presence : target.connected === true ? 'foreground' : 'offline',
+            state: state ?? previous?.state ?? null,
+            stateAt: state?.sentAt ?? previous?.stateAt ?? 0,
+            queue: previous?.queue ?? null,
+            addons: Array.isArray(target.addons) ? (target.addons as ConnectAddon[]) : (previous?.addons ?? null),
+          });
+        }
+        this.relayDevices = next;
+        this.relayActiveId = typeof message.activeId === 'string' ? message.activeId : null;
+        this.forwardRelayMessage('server', message as unknown as SessionMessage);
+        this.changed();
+        return;
+      }
+      case 'state': {
+        const sourceId = typeof message.sourceId === 'string' ? message.sourceId : '';
+        if (!sourceId) return;
+        const state = message as unknown as State;
+        const existing = this.relayDevices.get(sourceId);
+        if (existing) {
+          existing.state = state;
+          existing.stateAt = state.sentAt ?? Date.now();
+        } else {
+          this.relayDevices.set(sourceId, {
+            id: sourceId,
+            name: state.sourceName ?? 'Device',
+            platform: state.sourcePlatform ?? 'unknown',
+            form: state.sourceForm ?? 'phone',
+            connected: true,
+            presence: 'foreground',
+            state,
+            stateAt: state.sentAt ?? Date.now(),
+            queue: null,
+            addons: null,
+          });
+        }
+        this.forwardRelayMessage(sourceId, state);
+        this.changedQuietly();
+        return;
+      }
+      case 'queue': {
+        const sourceId = typeof message.sourceId === 'string' ? message.sourceId : '';
+        if (!sourceId) return;
+        const existing = this.relayDevices.get(sourceId);
+        if (existing) existing.queue = message as unknown as ConnectDevice['queue'];
+        this.forwardRelayMessage(sourceId, message as unknown as SessionMessage);
+        this.changedQuietly();
+        return;
+      }
+      case 'addons': {
+        const sourceId = typeof message.sourceId === 'string' ? message.sourceId : '';
+        const existing = sourceId ? this.relayDevices.get(sourceId) : null;
+        if (existing && Array.isArray(message.addons)) existing.addons = message.addons as ConnectAddon[];
+        this.forwardRelayMessage(sourceId || 'server', message as unknown as SessionMessage);
+        this.changed();
+        return;
+      }
+      default: {
+        const from = typeof message.sourceId === 'string' && message.sourceId ? message.sourceId : 'server';
+        this.forwardRelayMessage(from, message as unknown as SessionMessage);
+      }
+    }
+  }
+
+  private forwardRelayMessage(from: string, message: SessionMessage): void {
+    this.emit({ kind: 'message', from, message });
+  }
+
+  private scheduleRelayReconnect(): void {
+    if (!this.enabled || !this.relayEnabled || !this.relayUrl || this.relayAuthBlocked) return;
+    if (this.relayReconnectTimer) return;
+    const attempt = this.relayReconnectAttempt;
+    this.relayReconnectAttempt += 1;
+    const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
+    this.relayReconnectTimer = setTimeout(() => {
+      this.relayReconnectTimer = null;
+      if (this.enabled && this.relayEnabled && this.relayUrl && !this.relayAuthBlocked) this.startRelay();
+    }, delay);
+  }
+
+  private relaySend(message: RelayClientMessage | Record<string, unknown>): boolean {
+    if (this.relayStatus !== 'connected') return false;
+    const socket = this.relaySocket?.ws;
+    if (!socket || socket.readyState !== 1) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   send(id: string, message: SessionMessage): boolean {
+    if (this.mode === 'relay') return this.relaySend(message as unknown as Record<string, unknown>);
     return this.live.get(id)?.link?.send(message) ?? false;
   }
 
   forget(id: string) {
+    if (this.mode === 'relay') {
+      this.relaySend({ t: 'revoke', deviceId: id } as unknown as Record<string, unknown>);
+      return;
+    }
     this.phones = this.phones.filter((p) => p.id !== id);
     this.savePhones();
     this.live.get(id)?.link?.close('forgotten');
@@ -185,11 +659,13 @@ export class ConnectManager {
   }
 
   rescan() {
+    if (this.mode === 'relay') return;
     this.scanSoon();
   }
 
   /** Starts pairing with a phone found on the network: its listener accepts the code there. */
   async pair(id: string) {
+    if (this.mode === 'relay') return;
     const entry = this.live.get(id);
     const found = entry?.found;
     if (!found || this.pairing?.status === 'waiting' || this.pairing?.status === 'connecting') return;
@@ -461,6 +937,14 @@ export class ConnectManager {
     } catch {
       this.phones = [];
     }
+    this.relayEnabled = this.stored.relayEnabled === true;
+    this.relayUrl = this.stored.relayUrl ?? null;
+    this.relayToken = unseal(this.stored.relayToken);
+    this.relayPendingInvite = null;
+    this.relayAuthBlocked = false;
+    this.relayDevices.clear();
+    this.relayActiveId = null;
+    this.relayStatus = this.relayEnabled ? (this.relayUrl ? 'connecting' : 'notConfigured') : 'disabled';
   }
 
   private save(change: Partial<Stored>) {

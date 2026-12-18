@@ -135,9 +135,15 @@ export function positionMsOf(device: ConnectDevice | null): number {
   return s.durationMs > 0 ? Math.min(s.positionMs + ran, s.durationMs) : s.positionMs + ran;
 }
 
-function send(id: string, message: SessionMessage) {
-  return desktop?.connect?.send(id, message) ?? Promise.resolve(false);
+function send(id: string, message: SessionMessage | Record<string, unknown>) {
+  return desktop?.connect?.send(id, message as SessionMessage) ?? Promise.resolve(false);
 }
+
+function sendRelay(message: SessionMessage | Record<string, unknown>) {
+  return send('server', message);
+}
+
+const isRelay = () => useConnect.getState().snapshot?.mode === 'relay';
 
 /** A freshly taken-back phone can still have one old active state in flight. */
 const releaseGrace = new Map<string, number>();
@@ -217,6 +223,7 @@ function devicesMessage(): SessionMessage | null {
 }
 
 function syncDevices(force = false) {
+  if (isRelay()) return;
   const message = devicesMessage();
   if (!message) return;
   const key = JSON.stringify(message);
@@ -262,6 +269,11 @@ function sendSnapshotTo(id: string) {
 export async function transferTo(id: string) {
   const device = deviceOf(id);
   if (!device?.connected) return;
+  if (isRelay()) {
+    if (useConnect.getState().activeId === id) return;
+    void sendRelay({ t: 'select', targetId: id });
+    return;
+  }
   if (switchingTo) return;
   const activeId = useConnect.getState().activeId;
   if (activeId === id) {
@@ -326,7 +338,7 @@ export async function transferTo(id: string) {
 let localSettings: { volume: number; muted: boolean; repeat: Repeat; shuffle: boolean } | null = null;
 
 function enterRemote(id: string) {
-  if (!useConnect.getState().remote) {
+  if (!useConnect.getState().remote && !localSettings) {
     const { volume, muted, repeat, shuffle } = usePlayer.getState();
     localSettings = { volume, muted, repeat, shuffle };
   }
@@ -414,6 +426,10 @@ export function takeBack() {
   if (!snapshot) return;
   const { activeId, remote } = useConnect.getState();
   if (activeId === snapshot.id) return;
+  if (isRelay()) {
+    void sendRelay({ t: 'select', targetId: snapshot.id });
+    return;
+  }
   if (remote) {
     releaseDevice(remote);
     leaveRemote(true, true);
@@ -507,11 +523,16 @@ function onLoad(from: string, load: Load) {
 }
 
 function onControl(from: string, message: Control) {
+  const relay = isRelay();
   const { activeId, remote } = useConnect.getState();
   const snapshot = useConnect.getState().snapshot;
-  if (remote) {
-    // The controls of a phone that is not the speaker belong to the speaker.
-    if (remote !== from) void send(remote, message);
+  if (!relay) {
+    if (remote) {
+      // The controls of a phone that is not the speaker belong to the speaker.
+      if (remote !== from) void send(remote, message);
+      return;
+    }
+  } else if (remote) {
     return;
   }
   if (!snapshot || activeId !== snapshot.id) return;
@@ -589,7 +610,9 @@ let lastQueueIndex = -1;
 function snapshotState(): State {
   const { nowPlaying, status, volume, muted, repeat, shuffle } = usePlayer.getState();
   const snapshot = useConnect.getState().snapshot;
-  const localActive = !!snapshot && useConnect.getState().activeId === snapshot.id;
+  const relay = snapshot?.mode === 'relay';
+  const activeId = useConnect.getState().activeId;
+  const localActive = !!snapshot && (relay ? activeId === snapshot.id || activeId === null : activeId === snapshot.id);
   const head = getPlayhead();
   return {
     t: 'state',
@@ -658,10 +681,13 @@ function checkActiveIdle() {
 
 function publish(force = false) {
   if (switchingTo) return;
-  checkActiveIdle();
-  syncDevices();
+  const relay = isRelay();
+  if (!relay) {
+    checkActiveIdle();
+    syncDevices();
+  }
   const snapshot = useConnect.getState().snapshot;
-  if (snapshot && useConnect.getState().activeId === null) {
+  if (!relay && snapshot && useConnect.getState().activeId === null) {
     const { status, nowPlaying } = usePlayer.getState();
     if (nowPlaying && (status === 'playing' || status === 'loading' || status === 'buffering')) {
       activeIdleSince = null;
@@ -670,21 +696,23 @@ function publish(force = false) {
     }
   }
   if (useConnect.getState().remote) return;
-  const peers = livePeers();
-  if (!peers.length) return;
+  const peers = relay ? [] : livePeers();
+  if (relay ? snapshot?.relay?.connected !== true : !peers.length) return;
   const now = Date.now();
   const state = snapshotState();
+  if (relay) state.sentAt = now;
   const prev = lastSent;
   const expected = prev ? (prev.playing && !prev.buffering ? prev.positionMs + (now - lastSentAt) * (prev.rate ?? 1) : prev.positionMs) : 0;
   const same =
     prev &&
-    JSON.stringify({ ...prev, positionMs: 0 }) === JSON.stringify({ ...state, positionMs: 0 }) &&
+    JSON.stringify({ ...prev, positionMs: 0, sentAt: 0 }) === JSON.stringify({ ...state, positionMs: 0, sentAt: 0 }) &&
     Math.abs(expected - state.positionMs) <= DRIFT_MS &&
     now - lastSentAt < 15_000;
   if (force || !same) {
     lastSent = state;
     lastSentAt = now;
-    for (const peer of peers) void send(peer.id, state);
+    if (relay) void sendRelay(state);
+    else for (const peer of peers) void send(peer.id, state);
   }
   const { queue, index } = usePlayer.getState();
   if (index < 0) return;
@@ -702,7 +730,8 @@ function publish(force = false) {
     windowStart = Math.max(0, index - QUEUE_BEHIND);
     const sourceId = useConnect.getState().snapshot?.id;
     const message: Queue = { t: 'queue', tracks: window.tracks, index: window.index, sourceId };
-    for (const peer of peers) void send(peer.id, message);
+    if (relay) void sendRelay(message);
+    else for (const peer of peers) void send(peer.id, message);
   }
 }
 
@@ -734,6 +763,7 @@ export const hasAddon = (url: string) => !!duplicateOf(url);
 
 /** Devices already sent this session's Replay snapshot. */
 const replaySentTo = new Set<string>();
+let relayWasConnected = false;
 
 function sendReplayToNewPeers(snapshot: ConnectSnapshot) {
   const connectedIds = new Set(snapshot.devices.filter((d) => d.connected).map((d) => d.id));
@@ -747,8 +777,175 @@ function sendReplayToNewPeers(snapshot: ConnectSnapshot) {
   }
 }
 
+/** Applies the relay's active device to local mirroring without talking to peers directly. */
+function reconcileRelayActive(selfId: string, activeId: string | null) {
+  const { remote } = useConnect.getState();
+  if (activeId === selfId) {
+    if (remote) {
+      useConnect.setState({ remote: null });
+      if (localSettings) {
+        connectPlayer.restoreSettings(localSettings);
+        localSettings = null;
+      }
+    }
+    return;
+  }
+  if (activeId) {
+    if (!remote) {
+      enterRemote(activeId);
+    } else if (remote !== activeId) {
+      useConnect.setState({ remote: activeId, activeId });
+      mirror(activeId);
+    } else {
+      mirror(activeId);
+    }
+    return;
+  }
+  if (remote) leaveRemote(false, false);
+}
+
+function handleRelaySnapshot(snapshot: ConnectSnapshot) {
+  const previous = useConnect.getState().snapshot;
+  const wasRelay = previous?.mode === 'relay';
+  const wasConnected = wasRelay && previous?.relay?.connected === true;
+  if (snapshot.mode !== 'relay') {
+    if (wasRelay) {
+      if (useConnect.getState().remote) leaveRemote(false, false);
+      useConnect.setState({ snapshot, activeId: null, remote: null });
+    } else {
+      useConnect.setState({ snapshot });
+    }
+    relayWasConnected = false;
+    return;
+  }
+  const activeId = snapshot.activeId !== undefined ? snapshot.activeId : wasRelay ? useConnect.getState().activeId : null;
+  useConnect.setState({ snapshot, activeId });
+  const connectedNow = snapshot.relay?.connected === true;
+  if (connectedNow) reconcileRelayActive(snapshot.id, activeId);
+  if (connectedNow && !wasConnected) {
+    relayWasConnected = true;
+    void sendRelay({ t: 'presence', phase: 'foreground' });
+    void sendRelay(replaySyncMessage());
+    publish(true);
+  } else if (!connectedNow && wasConnected) {
+    relayWasConnected = false;
+  }
+}
+
+function onRelayLoad(load: Load, from: string) {
+  const snapshot = useConnect.getState().snapshot;
+  if (!snapshot) return;
+  if (useConnect.getState().remote) {
+    useConnect.setState({ remote: null });
+    if (localSettings) {
+      connectPlayer.restoreSettings(localSettings);
+      localSettings = null;
+    }
+  }
+  servingFor = load.sourceId ?? from;
+  const { tracks, index } = portable(load.tracks, load.index);
+  if (index < 0) {
+    void sendRelay({ t: 'error', code: 'unplayable' });
+    return;
+  }
+  if (load.repeat) usePlayer.setState({ repeat: normalizeRepeat(load.repeat) });
+  if (load.shuffle !== undefined) usePlayer.setState({ shuffle: load.shuffle });
+  const sourceId = load.sourceId && load.sourceId !== snapshot.id ? load.sourceId : from !== 'server' ? from : null;
+  const sourceName = load.sourceName ?? (sourceId ? deviceOf(sourceId)?.name : undefined) ?? 'another device';
+  useConnect.setState({ activeId: snapshot.id, remote: null });
+  void connectPlayer
+    .load(tracks.map(toTrack), index, load.positionMs / 1000, load.playing, PHONE_SOURCE(sourceName))
+    .then(() => publish(true));
+  if (sourceId) toast(`Playing here, from ${sourceName}`);
+}
+
+function handleRelayMessage(from: string, message: SessionMessage) {
+  const snapshot = useConnect.getState().snapshot;
+  if (!snapshot) return;
+  switch (message.t) {
+    case 'devices': {
+      const existing = new Map(snapshot.devices.map((device) => [device.id, device]));
+      const devices: ConnectDevice[] = message.targets
+        .filter((target) => target.id !== snapshot.id)
+        .map((target) => {
+          const old = existing.get(target.id);
+          const state = target.state ?? old?.state ?? null;
+          return {
+            id: target.id,
+            name: target.name,
+            platform: target.platform,
+            form: target.form,
+            paired: true,
+            connected: target.connected ?? old?.connected ?? false,
+            state,
+            stateAt: state?.sentAt ?? old?.stateAt ?? Date.now(),
+            queue: old?.queue ?? null,
+            addons: target.addons ?? old?.addons ?? null,
+          };
+        });
+      const activeId = message.activeId ?? null;
+      useConnect.setState({ snapshot: { ...snapshot, devices }, activeId });
+      reconcileRelayActive(snapshot.id, activeId);
+      return;
+    }
+    case 'state': {
+      const sourceId = message.sourceId ?? from;
+      if (!sourceId || sourceId === snapshot.id) return;
+      patchDevice(sourceId, (device) => ({ ...device, state: message, stateAt: message.sentAt ?? Date.now() }));
+      const current = useConnect.getState();
+      if (current.activeId === sourceId) {
+        if (current.remote !== sourceId) enterRemote(sourceId);
+        else mirror(sourceId);
+      }
+      return;
+    }
+    case 'queue': {
+      const sourceId = message.sourceId ?? from;
+      if (!sourceId || sourceId === snapshot.id) return;
+      patchDevice(sourceId, (device) => ({ ...device, queue: message }));
+      if (useConnect.getState().remote === sourceId) mirror(sourceId);
+      return;
+    }
+    case 'load':
+      return onRelayLoad(message, from);
+    case 'control':
+      return onControl(from, message);
+    case 'release': {
+      if (useConnect.getState().remote) return;
+      if (useConnect.getState().activeId === snapshot.id) {
+        servingFor = null;
+        connectPlayer.pause();
+      }
+      return;
+    }
+    case 'replaySync':
+      receiveReplaySync(message.sourceId ?? from, message);
+      return;
+    case 'lyrics':
+      lyricsWaiting.get(message.id)?.(message);
+      return;
+    case 'favorite':
+      if (isPortable(message.id)) applyRemoteLike(message.id, message.liked);
+      return;
+    case 'addonsRequest':
+      void ensureAddonsLoaded().then(() => sendRelay({ t: 'addons', addons: localAddons() }));
+      return;
+    case 'error':
+      if (message.code === 'unplayable') toast('That track can’t play on this device.');
+      else if (message.code === 'targetOffline') toast('That device is offline.');
+      else if (message.code === 'unknownTarget') toast('That device is no longer available.');
+      return;
+    default:
+      return;
+  }
+}
+
 function onEvent(event: ConnectEvent) {
   if (event.kind === 'snapshot') {
+    if (event.snapshot.mode === 'relay') {
+      handleRelaySnapshot(event.snapshot);
+      return;
+    }
     for (const id of [...sleepingPeers]) {
       if (!event.snapshot.devices.some((d) => d.id === id && d.connected)) sleepingPeers.delete(id);
     }
@@ -773,6 +970,10 @@ function onEvent(event: ConnectEvent) {
     return;
   }
   const { from, message } = event;
+  if (useConnect.getState().snapshot?.mode === 'relay') {
+    handleRelayMessage(from, message);
+    return;
+  }
   // State and queue frames update the device in place, so the pill moves without waiting for a snapshot.
   if (message.t === 'state') return handlePhoneState(from, message);
   if (message.t === 'queue') return handlePhoneQueue(from, message);
@@ -884,8 +1085,13 @@ export function startConnect(): () => void {
   replaySentTo.clear();
   sleepingPeers.clear();
   switchingTo = null;
+  relayWasConnected = false;
   void api.snapshot().then((snapshot) => {
     if (!snapshot) return;
+    if (snapshot.mode === 'relay') {
+      handleRelaySnapshot(snapshot);
+      return;
+    }
     const { status, nowPlaying } = usePlayer.getState();
     const playing = !!nowPlaying && (status === 'playing' || status === 'loading' || status === 'buffering');
     useConnect.setState({ snapshot, activeId: playing ? snapshot.id : null });
@@ -897,6 +1103,10 @@ export function startConnect(): () => void {
   // A star tapped here repaints the phone's at once.
   const offLike = onLocalLike((id, liked) => {
     if (!isPortable(id)) return;
+    if (isRelay()) {
+      void sendRelay({ t: 'favorite', id, liked });
+      return;
+    }
     for (const peer of livePeers()) void send(peer.id, { t: 'favorite', id, liked });
   });
   setPeerLyrics(askPhoneForLyrics);
@@ -913,6 +1123,10 @@ export function startConnect(): () => void {
     replayTimer = setTimeout(() => {
       replayTimer = null;
       const snapshot = replaySyncMessage();
+      if (isRelay()) {
+        if (useConnect.getState().snapshot?.relay?.connected) void sendRelay(snapshot);
+        return;
+      }
       for (const peer of livePeers()) void send(peer.id, snapshot);
     }, 1500);
   };
@@ -984,8 +1198,23 @@ export function startConnect(): () => void {
 export const setConnect = (change: { enabled?: boolean; name?: string | null; form?: 'laptop' | 'desktop' }) =>
   desktop?.connect?.set(change).then((snapshot) => {
     if (snapshot) {
-      useConnect.setState({ snapshot });
-      syncDevices();
+      if (snapshot.mode === 'relay') {
+        handleRelaySnapshot(snapshot);
+      } else {
+        useConnect.setState({ snapshot });
+        syncDevices();
+      }
+    }
+    return snapshot;
+  });
+export const setRelay = (change: { enabled?: boolean; url?: string | null; invite?: string }) =>
+  desktop?.connect?.setRelay(change).then((snapshot) => {
+    if (snapshot) {
+      if (snapshot.mode === 'relay') handleRelaySnapshot(snapshot);
+      else {
+        useConnect.setState({ snapshot });
+        syncDevices();
+      }
     }
     return snapshot;
   });

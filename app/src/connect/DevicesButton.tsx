@@ -41,8 +41,11 @@ function DevicesPanel({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate();
   const snapshot = useConnect((s) => s.snapshot);
   const activeId = useConnect((s) => s.activeId);
+  const relay = snapshot?.mode === 'relay';
   // Look again each time it opens: a phone that just joined shows up while it is open.
-  useEffect(() => void rescan(), []);
+  useEffect(() => {
+    if (!relay) void rescan();
+  }, [relay]);
   const devices = snapshot?.devices ?? [];
   const pairing = snapshot?.pairing ?? null;
   const ready = devices.filter((d) => d.paired && d.connected);
@@ -112,11 +115,13 @@ function DevicesPanel({ onDone }: { onDone: () => void }) {
       ))}
       {away.length > 0 && <Header>Paired, not here</Header>}
       {away.map((d) => (
-        <Row key={d.id} icon={iconOf(d)} title={d.name} subtitle="Open BitChord on it, on this network" disabled />
+        <Row key={d.id} icon={iconOf(d)} title={d.name} subtitle={relay ? 'Offline' : 'Open BitChord on it, on this network'} disabled />
       ))}
       {devices.length === 0 && (
         <p className="px-2 py-1.5 type-footnote text-secondary">
-          Open BitChord on your phone, on the same Wi-Fi, its hotspot or USB tethering. It shows up here to pair.
+          {relay
+            ? 'Open BitChord on your phone or iPad and connect it to the same relay server.'
+            : 'Open BitChord on your phone, on the same Wi-Fi, its hotspot or USB tethering. It shows up here to pair.'}
         </p>
       )}
       <div className="mx-2 my-1 h-px bg-white/10" />

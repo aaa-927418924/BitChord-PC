@@ -38,6 +38,15 @@ export function serveConnect(window: () => BrowserWindow | null, fromPage: FromP
     if (!fromPage(event) || typeof id !== 'string' || !message || typeof message !== 'object') return false;
     return manager.send(id, message as SessionMessage);
   });
+  ipcMain.handle('bitchord-connect:relay', (event, change: unknown) => {
+    if (!fromPage(event) || !change || typeof change !== 'object') return null;
+    const c = change as { enabled?: unknown; url?: unknown; invite?: unknown };
+    return manager.setRelay({
+      enabled: typeof c.enabled === 'boolean' ? c.enabled : undefined,
+      url: typeof c.url === 'string' || c.url === null ? (c.url as string | null) : undefined,
+      invite: typeof c.invite === 'string' ? c.invite : undefined,
+    });
+  });
 
   manager.start();
   return manager;

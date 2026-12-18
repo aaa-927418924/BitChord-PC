@@ -131,6 +131,7 @@ export interface ConnectTarget {
   connected?: boolean;
   presence?: DevicePresence | 'offline';
   state?: State | null;
+  addons?: ConnectAddon[] | null;
 }
 
 /** The playable devices the hub knows about, and which one is currently playing. */
@@ -385,6 +386,8 @@ export type ConnectMode = 'lan' | 'relay';
 export type RelayStatus = 'disabled' | 'notConfigured' | 'connecting' | 'connected' | 'needsSetup' | 'error';
 
 export interface RelayState {
+  /** Whether the user selected relay mode (even before a URL is entered). */
+  enabled?: boolean;
   url: string | null;
   status: RelayStatus;
   connected: boolean;
@@ -404,6 +407,8 @@ export interface ConnectSnapshot {
   /** Present on desktops: relay when a server URL is configured, LAN otherwise. */
   mode?: ConnectMode;
   relay?: RelayState;
+  /** Relay mode: the device currently playing, if any. */
+  activeId?: string | null;
 }
 
 /** What the page receives as it happens, beyond a fresh snapshot. */

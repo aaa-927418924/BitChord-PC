@@ -274,6 +274,7 @@ interface DesktopApi {
     forget(id: string): Promise<void>;
     rescan(): Promise<void>;
     send(id: string, message: SessionMessage): Promise<boolean>;
+    setRelay(change: { enabled?: boolean; url?: string | null; invite?: string }): Promise<ConnectSnapshot | null>;
     onEvent(callback: (event: ConnectEvent) => void): () => void;
   };
 }

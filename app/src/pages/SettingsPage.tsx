@@ -49,11 +49,25 @@ function AddonsLinkRow() {
 function ConnectLinkRow() {
   const snapshot = useConnect((s) => s.snapshot);
   const connected = snapshot?.devices.filter((d) => d.connected) ?? [];
-  const value = !snapshot?.enabled
-    ? 'Off'
-    : connected.length
-      ? `Connected to ${connected.map((d) => d.name).join(', ')}`
-      : 'Play on your phone over Wi-Fi, hotspot or USB';
+  const relay = snapshot?.relay;
+  const value =
+    snapshot?.mode === 'relay'
+      ? relay?.status === 'connected'
+        ? `Relay · ${connected.length ? connected.map((d) => d.name).join(', ') : 'connected'}`
+        : relay?.status === 'connecting'
+          ? 'Connecting to relay…'
+          : relay?.status === 'needsSetup'
+            ? 'Relay setup code needed'
+            : relay?.status === 'notConfigured'
+              ? 'Enter relay server address'
+              : relay?.enabled
+                ? 'Relay unavailable'
+                : 'Off'
+      : !snapshot?.enabled
+        ? 'Off'
+        : connected.length
+          ? `Connected to ${connected.map((d) => d.name).join(', ')}`
+          : 'Play on your phone over Wi-Fi, hotspot or USB';
   return <LinkRow to="/settings/connect" icon={<Laptop size={20} />} title="Connect to Phone" value={value} />;
 }
 

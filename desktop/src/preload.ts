@@ -145,6 +145,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     forget: (id: string) => ipcRenderer.invoke('bitchord-connect:forget', id),
     rescan: () => ipcRenderer.invoke('bitchord-connect:rescan'),
     send: (id: string, message: unknown) => ipcRenderer.invoke('bitchord-connect:send', id, message),
+    setRelay: (change: unknown) => ipcRenderer.invoke('bitchord-connect:relay', change),
     onEvent: (callback: (event: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('bitchord-connect:event', handler);
